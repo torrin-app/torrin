@@ -49,6 +49,7 @@ type Runner struct {
 	ban          screen.BanFunc
 	conns        int
 	http         *http.Client
+	adHTTP       *http.Client
 	usage        UsageRecorder
 }
 
@@ -56,7 +57,7 @@ func NewRunner(providersFor ProvidersFor, pub Publisher, repo jobStore, scratch 
 	if conns < 1 {
 		conns = 1
 	}
-	return &Runner{providersFor: providersFor, pub: pub, repo: repo, scratch: scratch, ban: ban, conns: conns, http: providers.DownloadClient(), usage: usage}
+	return &Runner{providersFor: providersFor, pub: pub, repo: repo, scratch: scratch, ban: ban, conns: conns, http: providers.DownloadClient(), adHTTP: providers.ADDownloadClient(), usage: usage}
 }
 
 func (r *Runner) Run(ctx context.Context, job *jobs.Job) (bool, error) {
@@ -130,7 +131,11 @@ func (r *Runner) attempt(ctx context.Context, job *jobs.Job, dir string, prov pr
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return r.download(ctx, dir, job.ID, files)
+	client := r.http
+	if prov.Name() == "alldebrid" {
+		client = r.adHTTP
+	}
+	return r.download(ctx, dir, job.ID, files, client)
 }
 
 // selectEpisodeFiles narrows a cached multi-file torrent to just the requested
@@ -187,7 +192,7 @@ func downloadWithRenew(ctx context.Context, link providers.Link, dl func(url str
 	}
 }
 
-func (r *Runner) download(ctx context.Context, dir, jobID string, links []providers.Link) ([]publish.File, error) {
+func (r *Runner) download(ctx context.Context, dir, jobID string, links []providers.Link, client *http.Client) ([]publish.File, error) {
 	var files []publish.File
 	var grandTotal, done int64
 	for _, l := range links {
@@ -200,7 +205,7 @@ func (r *Runner) download(ctx context.Context, dir, jobID string, links []provid
 		path := filepath.Join(dir, filepath.Base(link.Name))
 		if !providers.OnDisk(path, link.Size) {
 			dl := func(url string) error {
-				if err := providers.FetchFileStalled(ctx, r.http, url, path, report, r.conns); err != nil {
+				if err := providers.FetchFileStalled(ctx, client, url, path, report, r.conns); err != nil {
 					return err
 				}
 				info, statErr := os.Stat(path)
