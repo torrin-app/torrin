@@ -117,12 +117,34 @@ func ADListMagnets(ctx context.Context, adKey, status string) ([]ADMagnetItem, e
 		return nil, err
 	}
 	var data struct {
-		Magnets []ADMagnetItem `json:"magnets"`
+		Magnets json.RawMessage `json:"magnets"`
 	}
 	if err := json.Unmarshal(body, &data); err != nil {
 		return nil, err
 	}
-	return data.Magnets, nil
+	return adParseMagnets(data.Magnets), nil
+}
+
+// AllDebrid returns magnets as a JSON array with no status filter, but as an
+// object keyed by index when filtered (e.g. status=ready), and as {} when empty.
+// Tolerate all three shapes.
+func adParseMagnets(raw json.RawMessage) []ADMagnetItem {
+	if len(raw) == 0 {
+		return nil
+	}
+	var arr []ADMagnetItem
+	if json.Unmarshal(raw, &arr) == nil {
+		return arr
+	}
+	var m map[string]ADMagnetItem
+	if json.Unmarshal(raw, &m) == nil {
+		out := make([]ADMagnetItem, 0, len(m))
+		for _, v := range m {
+			out = append(out, v)
+		}
+		return out
+	}
+	return nil
 }
 
 func ADLibrary(ctx context.Context, adKey string) ([]LibraryItem, error) {
