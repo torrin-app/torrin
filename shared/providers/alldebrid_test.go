@@ -155,3 +155,15 @@ func TestAlldebridPackUsesFileTreeNames(t *testing.T) {
 		}
 	}
 }
+
+func TestADParseMagnets(t *testing.T) {
+	if a := adParseMagnets([]byte(`[{"id":7,"hash":"abc"}]`)); len(a) != 1 || a[0].Hash != "abc" {
+		t.Fatalf("array form: %+v", a)
+	}
+	if o := adParseMagnets([]byte(`{"5":{"id":9,"hash":"def","status":"Ready"}}`)); len(o) != 1 || o[0].Hash != "def" {
+		t.Fatalf("object form (status filter): %+v", o)
+	}
+	if e := adParseMagnets([]byte(`{}`)); len(e) != 0 {
+		t.Fatalf("empty object: %+v", e)
+	}
+}
