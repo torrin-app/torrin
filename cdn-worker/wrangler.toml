@@ -1,0 +1,20 @@
+name = "torrin-cdn-worker"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+CHUNK_SIZE = "16777216"
+ORIGIN = "https://beam-eu.torrin.app"
+PREFETCH = "1"
+
+[[r2_buckets]]
+binding = "CACHE"
+bucket_name = "torrin-cdn-cache"
+
+# Secret (set once): wrangler secret put SIGNING_KEY
+#   same hex/bytes key as the Go stream signing key. If unset the Worker skips
+#   edge auth and leans on the origin's own 403.
+#
+# Custom domain is wired in the dashboard (Workers route -> cdn.torrin.app).
+# R2 lifecycle (auto-expire idle chunks) is set on the bucket, not here:
+#   wrangler r2 bucket lifecycle add torrin-cdn-cache --expire-days 45

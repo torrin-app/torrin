@@ -24,6 +24,7 @@ type fakeCairns struct {
 	listed   string
 	missing  []string
 	setFiles map[string][]auth.CairnFile
+	byImdb   []auth.CairnItem
 }
 
 type fakeCachedLookup map[string]*jobs.Job
@@ -79,6 +80,10 @@ func (f *fakeCairns) GetCairnNZB(_ context.Context, hash string) ([]byte, bool) 
 	return b, ok
 }
 func (*fakeCairns) AddUserCairn(context.Context, string, string) error    { return nil }
+func (*fakeCairns) UserCairnBytes(context.Context, string) (int64, error) { return 0, nil }
+func (f *fakeCairns) CairnByIMDB(context.Context, string) ([]auth.CairnItem, error) {
+	return f.byImdb, nil
+}
 func (*fakeCairns) DeleteUserCairn(context.Context, string, string) error { return nil }
 func (f *fakeCairns) CairnArchivesMissingFiles(context.Context, int) ([]string, error) {
 	return f.missing, nil

@@ -7,6 +7,7 @@ import (
 
 	"github.com/torrin-app/torrin/shared/auth"
 	"github.com/torrin-app/torrin/shared/jobs"
+	"github.com/torrin-app/torrin/shared/plans"
 	"github.com/torrin-app/torrin/shared/usenet/nzb"
 )
 
@@ -41,6 +42,16 @@ func TestApplyUsenetStreamLink(t *testing.T) {
 		s.applyUsenetStreamLink(context.Background(), streaming, job)
 		if len(job.StreamURLs) != 0 {
 			t.Errorf("non-usenet job should get no link, got %+v", job.StreamURLs)
+		}
+	})
+
+	t.Run("kill-switch on -> no link even for a streaming user", func(t *testing.T) {
+		plans.UsenetStreamDisabled = true
+		defer func() { plans.UsenetStreamDisabled = false }()
+		job := &jobs.Job{InfoHash: hash, Source: jobs.SourceUsenet, Status: jobs.StatusDownloading}
+		s.applyUsenetStreamLink(context.Background(), streaming, job)
+		if len(job.StreamURLs) != 0 {
+			t.Errorf("kill-switch should block the link, got %+v", job.StreamURLs)
 		}
 	})
 }

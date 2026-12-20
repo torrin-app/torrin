@@ -3,7 +3,6 @@ package handlers
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,7 +15,7 @@ import (
 	"github.com/torrin-app/torrin/shared/jobs"
 	"github.com/torrin-app/torrin/shared/manifest"
 	"github.com/torrin-app/torrin/shared/plans"
-	"github.com/torrin-app/torrin/shared/usenet/download"
+	"github.com/torrin-app/torrin/shared/release"
 	"github.com/torrin-app/torrin/shared/usenet/nzb"
 	"github.com/torrin-app/torrin/shared/usenet/nzburl"
 )
@@ -106,6 +105,10 @@ func (s *Server) hasUsenetProvider(ctx context.Context, userID string) bool {
 }
 
 func (s *Server) ingestNZB(w http.ResponseWriter, r *http.Request, user *auth.User, plan plans.Plan, body []byte, nameHint, imdb string, explicit bool, nzbURL string) {
+	if plans.UsenetBlocked(user.ID) {
+		web.WriteError(w, 503, "usenet is temporarily disabled, it will be back soon")
+		return
+	}
 	if !usenetEntitled(s.hasUsenetProvider(r.Context(), user.ID), plan) {
 		web.WriteError(w, 403, "usenet needs your own provider, add NNTP credentials in settings, or upgrade to a plan that includes usenet")
 		return
@@ -181,6 +184,36 @@ func (s *Server) ingestNZB(w http.ResponseWriter, r *http.Request, user *auth.Us
 		name = "usenet download"
 	}
 
+	season, episode, hasEpisode := release.ParseSeasonEpisode(name)
+	if hasEpisode && s.JobsPG != nil {
+		// Serialize concurrent grabs for the same episode. A single click can fire
+		// several stream requests at once; without this they all run the reuse
+		// check below before any job commits, so each starts its own download. The
+		// first grab wins and creates the job; the rest then find it and attach.
+		defer lockEpisode(user.ID, name, season, episode)()
+		// Players rotate release candidates while an episode buffers (or retry the
+		// moment one finishes); each is a different NZB (different hash), so the
+		// exact-hash dedup above misses them and every candidate starts its own
+		// download. Point this one at the copy the user already has instead of
+		// piling up duplicates.
+		if j, err := s.JobsPG.EpisodeReuseJob(r.Context(), user.ID, name, season, episode); err == nil && j != nil && !strings.EqualFold(j.InfoHash, hash) {
+			if j.Status.Active() {
+				// Attach to the in-flight copy even when it isn't directly
+				// streamable yet -- obfuscated/RAR posts only play once published,
+				// and the player polls this job until it is. Falling through on an
+				// empty stream link is what spawned a fresh download per retry.
+				s.applyUsenetStreamLink(r.Context(), user, j)
+				web.WriteJSON(w, 200, j)
+				return
+			}
+			if manifest.Playable(r.Context(), s.Store, j.InfoHash) {
+				j.StreamURLs = s.signStreams(j, r)
+				web.WriteJSON(w, 200, j)
+				return
+			}
+		}
+	}
+
 	size := parsed.TotalSize()
 	if plan.MaxTorrentBytes > 0 && size > plan.MaxTorrentBytes {
 		web.WriteError(w, 400, fmt.Sprintf("nzb too large (%dGB, max %dGB)", size/1e9, plan.MaxTorrentBytes/1e9))
@@ -194,6 +227,7 @@ func (s *Server) ingestNZB(w http.ResponseWriter, r *http.Request, user *auth.Us
 			return
 		}
 		job.Name = name
+		job.Season, job.Episode = season, episode
 		if imdb != "" {
 			s.JobsPG.SetIMDB(r.Context(), hash, imdb)
 			job.IMDBID = imdb
@@ -207,7 +241,7 @@ func (s *Server) ingestNZB(w http.ResponseWriter, r *http.Request, user *auth.Us
 		linked := &jobs.Job{
 			UserID: user.ID, InfoHash: hash, Name: existing.Name, Source: jobs.SourceUsenet,
 			Status: existing.Status, Files: existing.Files, FileSize: existing.FileSize, Node: existing.Node,
-			IMDBID: existing.IMDBID,
+			IMDBID: existing.IMDBID, Season: season, Episode: episode,
 		}
 		activeLink := linked.Status.Active()
 		responseStatus := http.StatusOK
@@ -237,6 +271,18 @@ func (s *Server) ingestNZB(w http.ResponseWriter, r *http.Request, user *auth.Us
 		web.WriteError(w, 429, "monthly download limit reached, resets on the 1st")
 		return
 	}
+	// Per-day system-usenet cap. Only fresh provider pulls reach here (cached
+	// reuses and cairn restores returned earlier), and only system usenet hits
+	// our pool -- BYOK uses the user's own provider, so it's exempt.
+	if plan.DailyUsenetBytes > 0 && !s.hasUsenetProvider(r.Context(), user.ID) {
+		used, _ := s.Users.DailyUsenetGrabbed(r.Context(), user.ID)
+		wasted, _ := s.JobsPG.DailyUsenetWastedBytes(r.Context(), user.ID)
+		if used+size > plans.EffectiveDailyUsenetCap(plan.DailyUsenetBytes, wasted) {
+			web.WriteError(w, 429, "daily usenet limit reached, try again tomorrow")
+			return
+		}
+		s.Users.AddDailyUsenetGrab(r.Context(), user.ID, size)
+	}
 	if err := s.Store.Put(r.Context(), nzb.StorageKey(hash), bytes.NewReader(body), "application/x-nzb"); err != nil {
 		web.WriteError(w, 500, "failed to store nzb")
 		return
@@ -247,6 +293,7 @@ func (s *Server) ingestNZB(w http.ResponseWriter, r *http.Request, user *auth.Us
 		UserID: user.ID, InfoHash: hash, Name: name, FileSize: size,
 		Source: jobs.SourceUsenet, IMDBID: imdb,
 		MaxBytes: plan.MaxTorrentBytes, Priority: plan.Priority,
+		Season: season, Episode: episode,
 	}
 	disposition, err := s.Slots.Admit(r.Context(), job, plan, true)
 	if err != nil {
@@ -258,91 +305,4 @@ func (s *Server) ingestNZB(w http.ResponseWriter, r *http.Request, user *auth.Us
 	}
 	s.usenetStreamOverlay(r.Context(), user, body, parsed, job)
 	web.WriteJSON(w, admissionStatus(disposition), job)
-}
-
-func (s *Server) setUsenetCreds(w http.ResponseWriter, r *http.Request) {
-	user := middleware.GetUser(r)
-	if !plans.CanBYOK(middleware.GetPlan(r).ID) {
-		web.WriteError(w, 403, "bring-your-own usenet requires a paid plan")
-		return
-	}
-	var c auth.UsenetCreds
-	if err := json.NewDecoder(r.Body).Decode(&c); err != nil || c.Host == "" {
-		web.WriteError(w, 400, "host required")
-		return
-	}
-	if c.Password == "" {
-		if existing, err := s.Users.GetUsenetCreds(r.Context(), user.ID); err == nil && existing != nil {
-			c.Password = keepPassword(c.Password, existing.Password)
-		}
-	}
-	if err := normalizeAndTest(r.Context(), &c); err != nil {
-		web.WriteError(w, 400, "could not connect to usenet provider, check host/port/login")
-		return
-	}
-	if err := s.Users.SaveUsenetCreds(r.Context(), user.ID, &c); err != nil {
-		web.WriteError(w, 500, "failed to save credentials")
-		return
-	}
-	s.Users.AuditLog(r.Context(), user.ID, "usenet_creds_added", c.Host, clientIP(r))
-	web.WriteJSON(w, 200, map[string]any{"configured": true})
-}
-
-func (s *Server) testUsenetCreds(w http.ResponseWriter, r *http.Request) {
-	user := middleware.GetUser(r)
-	c, err := s.Users.GetUsenetCreds(r.Context(), user.ID)
-	if err != nil || c == nil || c.Host == "" {
-		web.WriteError(w, 400, "no saved credentials to test")
-		return
-	}
-	if err := normalizeAndTest(r.Context(), c); err != nil {
-		web.WriteError(w, 400, "could not connect to usenet provider, check host/port/login")
-		return
-	}
-	web.WriteJSON(w, 200, map[string]any{"ok": true})
-}
-
-func keepPassword(incoming, stored string) string {
-	if incoming == "" {
-		return stored
-	}
-	return incoming
-}
-
-func normalizeAndTest(ctx context.Context, c *auth.UsenetCreds) error {
-	if c.Port == 0 {
-		c.Port = 119
-		if c.SSL {
-			c.Port = 563
-		}
-	}
-	if c.MaxConns == 0 {
-		c.MaxConns = 20
-	}
-	if c.MaxConns > maxUsenetConns {
-		c.MaxConns = maxUsenetConns
-	}
-	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	return download.TestCredentials(tctx, download.Credentials{
-		Host: c.Host, Port: c.Port, Username: c.Username, Password: c.Password, SSL: c.SSL, MaxConns: c.MaxConns,
-	})
-}
-
-func (s *Server) getUsenetCreds(w http.ResponseWriter, r *http.Request) {
-	c, err := s.Users.GetUsenetCreds(r.Context(), middleware.GetUser(r).ID)
-	if err != nil || c == nil {
-		web.WriteJSON(w, 200, map[string]any{"configured": false})
-		return
-	}
-	web.WriteJSON(w, 200, map[string]any{
-		"configured": true,
-		"host":       c.Host, "port": c.Port, "username": c.Username,
-		"ssl": c.SSL, "max_conns": c.MaxConns,
-	})
-}
-
-func (s *Server) delUsenetCreds(w http.ResponseWriter, r *http.Request) {
-	s.Users.DeleteUsenetCreds(r.Context(), middleware.GetUser(r).ID)
-	web.WriteJSON(w, 200, map[string]string{"status": "ok"})
 }

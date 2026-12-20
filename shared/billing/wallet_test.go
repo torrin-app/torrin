@@ -38,7 +38,8 @@ func (m *mockPlanStore) WalletBuyPlan(_ context.Context, _ string, cents int64, 
 	m.subID = subID
 	return true, true, nil
 }
-func (m *mockPlanStore) CreditReferral(context.Context, string) {}
+func (m *mockPlanStore) CreditReferral(context.Context, string)                               {}
+func (m *mockPlanStore) CreditReferralPoints(context.Context, string, string, string, string) {}
 
 func TestTopupRef(t *testing.T) {
 	if _, ok := topupRef("topup:gumroad", ""); ok {

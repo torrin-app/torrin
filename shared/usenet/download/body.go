@@ -1,36 +1,47 @@
 package download
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"time"
 
 	"github.com/Tensai75/nntpPool"
 )
 
-// readBody fetches and reads an article body, aborting the connection if ctx is
-// cancelled. A client that seeks away cancels its request mid-fetch; without this
-// the read would hold its pool connection until the whole article downloaded,
-// starving the follow-up request (the stuck-on-seek bug in players like VLC).
+// opDeadline is the idle read timeout for one NNTP read, reset on every chunk so
+// a slow-but-progressing download keeps going while a genuinely stalled provider
+// trips it. The library reads with no deadline otherwise, so a stuck read would
+// hold its pool connection forever and eventually wedge every fetch.
+var opDeadline = 15 * time.Second
+
+// readBody fetches and reads an article body. SetReadDeadline (safe to call
+// concurrently with the read, unlike Close) bounds a stall; ctx cancel (a client
+// seeking away) is picked up between chunks so the pool connection frees promptly.
 func readBody(ctx context.Context, conn *nntpPool.NNTPConn, msgID string) ([]byte, error) {
-	type result struct {
-		data []byte
-		err  error
+	conn.SetReadDeadline(time.Now().Add(opDeadline))
+	body, err := conn.Body("<" + msgID + ">")
+	if err != nil {
+		return nil, err
 	}
-	ch := make(chan result, 1)
-	go func() {
-		body, err := conn.Body("<" + msgID + ">")
-		if err != nil {
-			ch <- result{nil, err}
-			return
+	var buf bytes.Buffer
+	buf.Grow(1 << 20)
+	chunk := make([]byte, 256*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		data, err := io.ReadAll(body)
-		ch <- result{data, err}
-	}()
-	select {
-	case <-ctx.Done():
-		conn.Close()
-		return nil, ctx.Err()
-	case res := <-ch:
-		return res.data, res.err
+		conn.SetReadDeadline(time.Now().Add(opDeadline))
+		n, rerr := body.Read(chunk)
+		if n > 0 {
+			buf.Write(chunk[:n])
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				conn.SetReadDeadline(time.Time{}) // clear before the conn returns to the pool
+				return buf.Bytes(), nil
+			}
+			return nil, rerr
+		}
 	}
 }

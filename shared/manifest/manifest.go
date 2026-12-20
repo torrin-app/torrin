@@ -55,6 +55,7 @@ type File struct {
 	Crc32     uint32          `json:"crc32,omitempty"`
 	Enc       bool            `json:"enc,omitempty"`
 	MediaInfo *mediainfo.Info `json:"media_info,omitempty"`
+	Dir       string          `json:"dir,omitempty"`
 }
 
 func Path(infoHash string) string {
@@ -84,7 +85,7 @@ func Meta(data []byte) (name string, size int64, files []jobs.File) {
 	}
 	files = make([]jobs.File, len(m.Files))
 	for i, f := range m.Files {
-		files[i] = jobs.File{Index: i, Name: f.FileName, Size: f.FileSize, Key: f.DirectURL, Enc: f.Enc}
+		files[i] = jobs.File{Index: i, Name: f.FileName, Size: f.FileSize, Key: f.DirectURL, Enc: f.Enc, Dir: f.Dir}
 		size += f.FileSize
 	}
 	return m.Name, size, files

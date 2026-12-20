@@ -33,6 +33,13 @@ func (p *Postgres) RecordView(ctx context.Context, infoHash, userID string) (boo
 	return newViewer, nil
 }
 
+func (p *Postgres) AccessCount(ctx context.Context, infoHash string) (int, error) {
+	var n int
+	err := p.pool.QueryRow(ctx,
+		`SELECT COALESCE(MAX(access_count),0) FROM jobs WHERE info_hash=$1`, infoHash).Scan(&n)
+	return n, err
+}
+
 func (p *Postgres) GetTotalCachedSize(ctx context.Context, node string) (int64, error) {
 	var total int64
 	err := p.pool.QueryRow(ctx, `

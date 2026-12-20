@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -251,12 +252,25 @@ func (b *s3Backend) put(ctx context.Context, key string, body io.Reader, content
 	return err
 }
 
+const singleShotMaxBytes = 32 * 1024 * 1024 // fits in one multipart part
+
 func (b *s3Backend) putSized(ctx context.Context, key string, body io.Reader, contentType string, size int64) error {
-	if size <= 0 {
+	// Large or unknown-size objects go through the multipart uploader, which
+	// buffers each part and retries just that part on a transient reset. A plain
+	// streamed PutObject can't rewind a non-seekable body to retry, so one
+	// mid-upload blip would kill the whole transfer.
+	if size <= 0 || size > singleShotMaxBytes {
 		return b.put(ctx, key, body, contentType)
 	}
+	// Small, known-size objects: buffer into a seekable reader so the single
+	// PutObject can rewind and retry, without multipart overhead.
+	buf := make([]byte, size)
+	if _, err := io.ReadFull(body, buf); err != nil {
+		return err
+	}
 	_, err := b.s3.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: &b.bucket, Key: &key, Body: body, ContentType: &contentType, ContentLength: &size,
+		Bucket: &b.bucket, Key: &key, Body: bytes.NewReader(buf),
+		ContentType: &contentType, ContentLength: &size,
 	})
 	return err
 }

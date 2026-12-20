@@ -3,9 +3,23 @@ package plans
 import "time"
 
 var (
-	LifetimeEnabled   = true
-	BlackFridayActive = false
+	LifetimeEnabled      = true
+	BlackFridayActive    = false
+	UsenetStreamDisabled = false
+	UsenetDisabled       = false
+	CairnDisabled        = false
 )
+
+// HosterFleetMonthlyBytes caps total hoster traffic across ALL users per month,
+// protecting the operator's shared hoster/debrid account quota. 0 disables it.
+var HosterFleetMonthlyBytes int64 = 10_000_000_000_000
+
+// UsenetAllow exempts specific user IDs from UsenetDisabled (operator allowlist).
+var UsenetAllow = map[string]bool{}
+
+func UsenetBlocked(userID string) bool {
+	return UsenetDisabled && !UsenetAllow[userID]
+}
 
 var blackFridayMonthly = map[string]int{
 	"starter":  224,

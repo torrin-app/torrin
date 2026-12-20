@@ -8,6 +8,17 @@ import (
 	"testing"
 )
 
+func TestRDComplete(t *testing.T) {
+	full := &rdTorrent{Files: []rdFile{{Path: "a.mkv", Selected: 1}, {Path: "b.mkv", Selected: 1}, {Path: "notes.nfo", Selected: 0}}}
+	if !rdComplete(full) {
+		t.Fatal("all video files selected must count as complete")
+	}
+	partial := &rdTorrent{Files: []rdFile{{Path: "a.mkv", Selected: 1}, {Path: "b.mkv", Selected: 0}}}
+	if rdComplete(partial) {
+		t.Fatal("an unselected video file must mark the torrent incomplete so a fuller provider is used")
+	}
+}
+
 func TestRealDebridLibraryFallback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

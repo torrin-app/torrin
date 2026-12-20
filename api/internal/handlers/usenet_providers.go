@@ -1,15 +1,47 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 
 	"github.com/torrin-app/torrin/api/internal/middleware"
 	"github.com/torrin-app/torrin/api/internal/web"
 	"github.com/torrin-app/torrin/shared/auth"
+	"github.com/torrin-app/torrin/shared/jobs"
 	"github.com/torrin-app/torrin/shared/plans"
 	"github.com/torrin-app/torrin/shared/usenet/download"
 )
+
+// attachFailedProviders lists the user's own usenet backbones on their failed
+// usenet jobs so a client can blocklist them. BYOK only -- it reads the user's
+// configured providers, so built-in/system providers are never exposed (those
+// users have no provider list and get nothing).
+func (s *Server) attachFailedProviders(ctx context.Context, userID string, list []*jobs.Job) {
+	failed := false
+	for _, j := range list {
+		if j.Status == jobs.StatusFailed && j.Source == jobs.SourceUsenet {
+			failed = true
+			break
+		}
+	}
+	if !failed {
+		return
+	}
+	provs, err := s.Users.ListUsenetProviders(ctx, userID)
+	if err != nil || len(provs) == 0 {
+		return
+	}
+	hosts := make([]string, 0, len(provs))
+	for _, p := range provs {
+		hosts = append(hosts, p.Host)
+	}
+	for _, j := range list {
+		if j.Status == jobs.StatusFailed && j.Source == jobs.SourceUsenet {
+			j.Providers = hosts
+		}
+	}
+}
 
 const maxProviders = 4
 

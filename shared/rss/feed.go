@@ -3,6 +3,8 @@ package rss
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -12,6 +14,32 @@ import (
 	"github.com/torrin-app/torrin/shared/safeurl"
 	"github.com/torrin-app/torrin/shared/useragent"
 )
+
+var egressProxy *url.URL
+
+// SetHTTPProxy routes feed fetches through a forward proxy (the same VPN egress
+// used for indexer requests) so a user's feed host only sees the proxy IP, not
+// Torrin's box IP. Empty clears it.
+func SetHTTPProxy(raw string) {
+	if raw == "" {
+		egressProxy = nil
+		return
+	}
+	if u, err := url.Parse(raw); err == nil {
+		egressProxy = u
+	}
+}
+
+func feedClient() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	if egressProxy != nil {
+		t.Proxy = http.ProxyURL(egressProxy)
+		t.DialContext = safeurl.Dialer(true)
+	} else {
+		t.DialContext = safeurl.Dialer(false)
+	}
+	return &http.Client{Timeout: 15 * time.Second, Transport: t}
+}
 
 type Item struct {
 	GUID       string
@@ -26,7 +54,7 @@ type Item struct {
 func FetchFeed(ctx context.Context, feedURL string) ([]Item, error) {
 	fp := gofeed.NewParser()
 	fp.UserAgent = useragent.Default
-	fp.Client = safeurl.Client(15 * time.Second)
+	fp.Client = feedClient()
 
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

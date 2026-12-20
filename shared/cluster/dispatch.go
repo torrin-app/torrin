@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/torrin-app/torrin/shared/jobs"
 )
 
+var randFloat = rand.Float64
+
 type Sizer interface {
 	GetTotalCachedSize(ctx context.Context, node string) (int64, error)
 	GetInFlightSize(ctx context.Context, node string) (int64, error)
@@ -19,6 +22,7 @@ type Sizer interface {
 type Statuser interface {
 	Free(ctx context.Context, node string) (int64, bool)
 	MinFree(ctx context.Context, node string) (int64, bool)
+	Total(ctx context.Context, node string) (int64, bool)
 }
 
 type Publisher interface {
@@ -126,6 +130,7 @@ func targetByFree(ctx context.Context, sizer Sizer, sizeHint int64) (string, boo
 	var best string
 	var bestFree int64
 	seen := false
+	var cands []weightedNode
 	for _, id := range orderedNodes() {
 		free, ok := statuser.Free(ctx, id)
 		if !ok {
@@ -140,17 +145,50 @@ func targetByFree(ctx context.Context, sizer Sizer, sizeHint int64) (string, boo
 			continue
 		}
 		eff := free - reserved
-		if eff-sizeHint >= floor {
-			return id, true
-		}
 		if !seen || eff > bestFree {
 			seen, bestFree, best = true, eff, id
 		}
+		if eff-sizeHint < floor {
+			continue
+		}
+		w := float64(eff)
+		if total, ok := statuser.Total(ctx, id); ok && total > 0 {
+			w = float64(eff) / float64(total)
+		}
+		if w > 0 {
+			cands = append(cands, weightedNode{id: id, weight: w})
+		}
+	}
+	if n, ok := weightedPick(cands, randFloat()); ok {
+		return n, true
 	}
 	if !seen {
 		return "", false
 	}
 	return best, true
+}
+
+type weightedNode struct {
+	id     string
+	weight float64
+}
+
+func weightedPick(nodes []weightedNode, r float64) (string, bool) {
+	var total float64
+	for _, n := range nodes {
+		total += n.weight
+	}
+	if total <= 0 {
+		return "", false
+	}
+	target := r * total
+	for _, n := range nodes {
+		target -= n.weight
+		if target < 0 {
+			return n.id, true
+		}
+	}
+	return nodes[len(nodes)-1].id, true
 }
 
 func targetByCap(ctx context.Context, sizer Sizer, sizeHint int64) string {

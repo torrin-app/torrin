@@ -17,6 +17,17 @@ func TestFallbackQuery(t *testing.T) {
 	}
 }
 
+func TestFilterSources(t *testing.T) {
+	sources := []Source{{ID: "system"}, {ID: "abc"}, {ID: "def"}}
+	got := filterSources(sources, "abc")
+	if len(got) != 1 || got[0].ID != "abc" {
+		t.Fatalf("scope to abc: got %+v", got)
+	}
+	if got := filterSources(sources, "missing"); len(got) != 0 {
+		t.Fatalf("unknown id should match nothing: got %+v", got)
+	}
+}
+
 func TestSearchCache(t *testing.T) {
 	searchCacheMu.Lock()
 	searchCache = map[string]searchCacheEntry{}

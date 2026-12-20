@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"github.com/torrin-app/torrin/shared/jobs"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -33,6 +34,8 @@ func TestWriteTorznabFeed(t *testing.T) {
 	body := w.Body.String()
 	checks := []string{
 		`xmlns:torznab="http://torznab.com/schemas/2015/feed"`,
+		`<torznab:response offset="0" total="1"/>`, // count element, else clients show "0 results"
+		"<pubDate>", // required on every item even when the result has no date, else *arr rejects the feed
 		`type="application/x-bittorrent"`,
 		"magnet:?xt=urn:btih:abc123def456",
 		"Some Movie 2021 1080p [CACHED]</title>", // cached tag in display title
@@ -104,5 +107,25 @@ func TestNormalizeIMDB(t *testing.T) {
 		if got := normalizeIMDB(in); got != want {
 			t.Errorf("normalizeIMDB(%q)=%q want %q", in, got, want)
 		}
+	}
+}
+
+func TestTorznabItemsFromJobs(t *testing.T) {
+	list := []*jobs.Job{
+		{Source: jobs.SourceTorrent, InfoHash: "aaa", Name: "Movie A", FileSize: 100},
+		{Source: jobs.SourceUsenet, InfoHash: "bbb", Name: "Usenet B"}, // not a torrent -> skip
+		{Source: jobs.SourceTorrent, InfoHash: "", Name: "No hash"},    // no hash -> skip
+		{Source: jobs.SourceTorrent, InfoHash: "ccc", Name: "Movie C"},
+	}
+	out := torznabItemsFromJobs(list, 100)
+	if len(out) != 2 {
+		t.Fatalf("want 2 torrent items, got %d", len(out))
+	}
+	if out[0].InfoHash != "aaa" || !out[0].Cached || out[0].Title != "Movie A" {
+		t.Errorf("unexpected first item: %+v", out[0])
+	}
+	// limit is respected so the RSS feed does not overflow.
+	if capped := torznabItemsFromJobs(list, 1); len(capped) != 1 {
+		t.Errorf("limit not respected: got %d, want 1", len(capped))
 	}
 }

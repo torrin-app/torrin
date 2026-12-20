@@ -23,6 +23,24 @@ func (s *Store) AddDebridUsage(ctx context.Context, userID, provider string, byt
 	return err
 }
 
+const hosterProvider = "hoster"
+
+func (s *Store) UserHosterBytes(ctx context.Context, userID string) (int64, error) {
+	var total int64
+	err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(SUM(bytes),0) FROM debrid_usage WHERE user_id=$1 AND month=$2 AND provider=$3`,
+		userID, usageMonth(), hosterProvider).Scan(&total)
+	return total, err
+}
+
+func (s *Store) FleetHosterBytes(ctx context.Context) (int64, error) {
+	var total int64
+	err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(SUM(bytes),0) FROM debrid_usage WHERE month=$1 AND provider=$2`,
+		usageMonth(), hosterProvider).Scan(&total)
+	return total, err
+}
+
 func (s *Store) GetDebridUsage(ctx context.Context, userID string) ([]DebridUsage, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT provider, bytes FROM debrid_usage WHERE user_id=$1 AND month=$2 ORDER BY provider`,

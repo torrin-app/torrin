@@ -71,7 +71,11 @@ func (b *BachsHandler) Enabled() bool { return b.secretKey != "" && b.productID 
 func (b *BachsHandler) CheckoutEnabled() bool { return b.Enabled() && BachsCheckoutEnabled }
 
 func (b *BachsHandler) CreateCheckout(ctx context.Context, email, planID, period string, days int) (string, error) {
-	if period == "monthly" || period == "yearly" {
+	// The recurring subscription products carry Bachs's own fixed (regular) price,
+	// so during a Black Friday sale they'd bypass the discount. Route monthly/yearly
+	// through the one-time discounted price instead -- the sale is a one-off deal,
+	// not a locked-in recurring rate.
+	if (period == "monthly" || period == "yearly") && !plans.BlackFridayActive {
 		if prod := b.subProducts[planID+"-"+period]; prod != "" {
 			return b.postCheckout(ctx, map[string]any{
 				"customer":     map[string]string{"email": email, "name": email},
@@ -104,8 +108,9 @@ func (b *BachsHandler) createSession(ctx context.Context, email string, cents in
 			"quantity":   1,
 			"amount":     fmt.Sprintf("%.2f", float64(cents)/100),
 		}},
-		"return_url": b.webBase + "/?paid=1",
-		"metadata":   meta,
+		"return_url":        b.webBase + "/?paid=1",
+		"metadata":          meta,
+		"allow_promo_codes": true,
 	})
 }
 
@@ -173,12 +178,14 @@ func (b *BachsHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		if isDonation(meta) {
 			b.notifyDonation(donationMessage(evt.Data.Amount, evt.Data.Currency))
 		} else {
-			b.activate(r.Context(), evt.ID, meta)
+			b.activate(r.Context(), evt.ID, evt.Data.ChargeID, meta)
 		}
 	case "customer.subscription.created", "customer.subscription.updated":
 		b.syncSubscription(r.Context(), evt.Data)
 	case "customer.subscription.deleted":
 		slog.Info("bachs subscription canceled, access rides to period end", "sub", evt.Data.ID)
+	case "dispute.created", "refund.created":
+		b.users.ClawbackReferralPointsByCharge(r.Context(), evt.Data.ChargeID)
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -190,6 +197,7 @@ type bachsEventData struct {
 	Metadata         map[string]any `json:"metadata"`
 	Amount           string         `json:"amount"`
 	Currency         string         `json:"currency"`
+	ChargeID         string         `json:"charge_id"`
 	Customer         struct {
 		Email      string `json:"email"`
 		CustomerID string `json:"customer_id"`
@@ -296,7 +304,7 @@ func (b *BachsHandler) verify(rawBody []byte, timestampHeader, signatureHeader s
 	return hmac.Equal([]byte(expected), []byte(signatureHeader))
 }
 
-func (b *BachsHandler) activate(ctx context.Context, eventID string, meta map[string]string) {
+func (b *BachsHandler) activate(ctx context.Context, eventID, chargeRef string, meta map[string]string) {
 	email := meta["email"]
 	if email == "" {
 		slog.Error("bachs event missing email", "id", eventID)
@@ -331,5 +339,5 @@ func (b *BachsHandler) activate(ctx context.Context, eventID string, meta map[st
 	}
 	days := 0
 	fmt.Sscanf(meta["days"], "%d", &days)
-	applyCryptoPlan(ctx, b.users, user, email, eventID, planID, meta["period"], "bachs", days)
+	applyCryptoPlan(ctx, b.users, user, email, eventID, planID, meta["period"], "bachs", days, chargeRef)
 }

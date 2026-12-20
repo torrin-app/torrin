@@ -57,6 +57,18 @@ ALTER TABLE processed_sales ADD COLUMN IF NOT EXISTS amount_cents INTEGER NOT NU
 ALTER TABLE processed_sales ADD COLUMN IF NOT EXISTS currency     TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_processed_sales_user ON processed_sales(user_id);
 
+CREATE TABLE IF NOT EXISTS referral_points (
+    referee_id  TEXT PRIMARY KEY,
+    referrer_id TEXT NOT NULL,
+    tier        TEXT NOT NULL,
+    weight      NUMERIC NOT NULL DEFAULT 0,
+    method      TEXT NOT NULL DEFAULT '',
+    charge_ref  TEXT NOT NULL DEFAULT '',
+    refunded    BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_referral_points_referrer ON referral_points(referrer_id);
+
 CREATE TABLE IF NOT EXISTS referral_clicks (
     id         BIGSERIAL PRIMARY KEY,
     code       TEXT NOT NULL,
@@ -291,6 +303,7 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret  TEXT NOT NULL DEFAULT ''
 ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS bachs_customer_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS usenet_streaming BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS arr_on_demand BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS webdav_overrides (
     user_id    TEXT NOT NULL,
@@ -340,8 +353,19 @@ CREATE TABLE IF NOT EXISTS ingest_usage (
     PRIMARY KEY (user_id, month)
 );
 
+-- Per-day system-usenet grab volume, counted only for fresh provider pulls (not
+-- cairns, cairn restores, or cached reuses), for the daily usenet rate limit.
+CREATE TABLE IF NOT EXISTS usenet_daily_usage (
+    user_id TEXT NOT NULL,
+    day     TEXT NOT NULL,
+    bytes   BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day)
+);
+
 ALTER TABLE cairn_archives ADD COLUMN IF NOT EXISTS nzb BYTEA;
 ALTER TABLE cairn_archives ADD COLUMN IF NOT EXISTS files JSONB;
+ALTER TABLE cairn_archives ADD COLUMN IF NOT EXISTS imdb TEXT;
+CREATE INDEX IF NOT EXISTS cairn_archives_imdb_idx ON cairn_archives (imdb);
 
 CREATE TABLE IF NOT EXISTS job_nzbs (
     info_hash  TEXT PRIMARY KEY,

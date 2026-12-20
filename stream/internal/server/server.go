@@ -41,19 +41,41 @@ type CairnStore interface {
 }
 
 type Server struct {
-	store      Storage
-	cors       string
-	apiURL     string
-	view       *http.Client
-	zips       *zipGuard
-	byos       *byosBackend
-	cairnStore CairnStore
-	cairnFetch sharedusenet.ArticleFetcher
-	cairnSlots *streamGuard
-	cipher     *crypto.Stream
-	nodeOf     func(ctx context.Context, ih string) string
-	nodeSeen   sync.Map
-	usenet     *usenetBackend
+	store       Storage
+	cors        string
+	apiURL      string
+	view        *http.Client
+	zips        *zipGuard
+	byos        *byosBackend
+	cairnStore  CairnStore
+	cairnFetch  sharedusenet.ArticleFetcher
+	cairnSlots  *streamGuard
+	cipher      *crypto.Stream
+	nodeOf      func(ctx context.Context, ih string) string
+	nodeSeen    sync.Map
+	usenet      *usenetBackend
+	nuvio       *nuvioEngine
+	dlTokens    downloadTokens
+	warmSecret  string
+	usenetOff   bool
+	usenetAllow map[string]bool
+	cairnOff    bool
+}
+
+func (s *Server) SetCairnDisabled(off bool) { s.cairnOff = off }
+
+func (s *Server) SetUsenetDisabled(off bool, allow []string) {
+	s.usenetOff = off
+	s.usenetAllow = map[string]bool{}
+	for _, id := range allow {
+		if id = strings.TrimSpace(id); id != "" {
+			s.usenetAllow[id] = true
+		}
+	}
+}
+
+func (s *Server) usenetBlocked(userID string) bool {
+	return s.usenetOff && !s.usenetAllow[userID]
 }
 
 func New(store Storage, corsOrigin, apiURL string, cipher *crypto.Stream) *Server {
@@ -74,15 +96,24 @@ func (s *Server) SetCairnLimits(total, perUser int) {
 
 func (s *Server) SetNodeResolver(fn func(ctx context.Context, ih string) string) { s.nodeOf = fn }
 
+const nodeCacheTTL = 60 * time.Second
+
+type nodeEntry struct {
+	node string
+	exp  time.Time
+}
+
 func (s *Server) nodeFor(ctx context.Context, ih string) string {
 	if s.nodeOf == nil || len(ih) != 40 {
 		return ""
 	}
 	if v, ok := s.nodeSeen.Load(ih); ok {
-		return v.(string)
+		if e := v.(nodeEntry); time.Now().Before(e.exp) {
+			return e.node
+		}
 	}
 	n := s.nodeOf(ctx, ih)
-	s.nodeSeen.Store(ih, n)
+	s.nodeSeen.Store(ih, nodeEntry{node: n, exp: time.Now().Add(nodeCacheTTL)})
 	return n
 }
 
@@ -93,6 +124,7 @@ func (s *Server) nodeFromReq(r *http.Request) string {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
+	mux.HandleFunc("/internal/warm", s.handleWarm)
 	s.registerSpeedtest(mux)
 	mux.HandleFunc("/", s.serve)
 	return mux
@@ -104,6 +136,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	tw := &ttfbWriter{ResponseWriter: w, start: time.Now()}
+	w = tw
+	defer s.logTTFB(r, tw)
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		httpError(w, 405, "method not allowed")
 		return
@@ -130,12 +165,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 403, "invalid signature")
 		return
 	}
+	if s.downloadExpired(r.Context(), q.Get("dt")) {
+		httpError(w, 403, "download link expired after inactivity")
+		return
+	}
 	if r.URL.Query().Get("usenet") == "1" {
 		s.serveUsenetStream(w, r, key, user)
 		return
 	}
 	if _, _, _, ok := cairn.ParseStreamPath(key); ok {
-		s.serveCairn(w, r, key)
+		s.serveCairn(w, r, key, user)
 		return
 	}
 

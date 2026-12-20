@@ -16,6 +16,8 @@ func titleNormFromName(name string) string {
 	return NormTitle(rls.ParseString(s).Title)
 }
 
+func TitleNorm(name string) string { return titleNormFromName(name) }
+
 func TitleYear(name string) (string, int) {
 	s := stripSitePrefix(name)
 	p := rls.ParseString(s)

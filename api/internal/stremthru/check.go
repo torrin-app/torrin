@@ -165,7 +165,7 @@ func (h *Handler) checkMagnets(w http.ResponseWriter, r *http.Request, user *aut
 		if name == "" {
 			name, _ = items[idxOf[hash]]["name"].(string)
 		}
-		items[idxOf[hash]] = map[string]any{"hash": hash, "magnet": magnet.Build(hash, name), "status": "cached", "name": name, "files": files}
+		items[idxOf[hash]] = map[string]any{"hash": hash, "magnet": magnet.Build(hash, name), "status": "cached", "name": name, "files": files, "cairn": true}
 		mu.Unlock()
 	})
 

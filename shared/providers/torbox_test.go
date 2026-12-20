@@ -36,6 +36,9 @@ func TestTorboxGateSkipsUnfinished(t *testing.T) {
 	old := tbBase
 	tbBase = srv.URL
 	defer func() { tbBase = old }()
+	oi, oa := tbReadyInterval, tbReadyAttempts
+	tbReadyInterval, tbReadyAttempts = 0, 2
+	defer func() { tbReadyInterval, tbReadyAttempts = oi, oa }()
 
 	res, err := NewTorBox("key").Fetch(context.Background(), "magnet:x", "h")
 	if err != nil {

@@ -79,6 +79,23 @@ func (s *Store) Free(ctx context.Context, node string) (int64, bool) {
 	return free, true
 }
 
+// Total is the node's reported disk capacity, used to weight load balancing by
+// how much a node can actually absorb (a bigger box takes a bigger share).
+func (s *Store) Total(ctx context.Context, node string) (int64, bool) {
+	if s.db == nil {
+		return 0, false
+	}
+	var total int64
+	var ageSec float64
+	err := s.db.QueryRow(ctx,
+		`SELECT total_bytes, EXTRACT(EPOCH FROM (now()-updated_at)) FROM node_status WHERE node = $1`, node).
+		Scan(&total, &ageSec)
+	if err != nil || !fresh(ageSec, s.maxAge) {
+		return 0, false
+	}
+	return total, true
+}
+
 func (s *Store) OtherHasRoom(ctx context.Context, self string, minFree int64) bool {
 	if s.db == nil || minFree <= 0 {
 		return false

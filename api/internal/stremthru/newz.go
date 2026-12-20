@@ -13,6 +13,9 @@ import (
 )
 
 func (h *Handler) usenetOK(ctx context.Context, user *auth.User) bool {
+	if plans.UsenetBlocked(user.ID) {
+		return false
+	}
 	plan, _ := plans.Get(user.PlanID)
 	_, err := h.Users.GetUsenetCreds(ctx, user.ID)
 	return (err == nil && plans.CanBYOK(plan.ID)) || plan.SystemUsenet
@@ -97,7 +100,7 @@ func (h *Handler) getNewz(w http.ResponseWriter, r *http.Request, user *auth.Use
 	switch {
 	case cached:
 		status = "downloaded"
-	case user.UsenetStreaming:
+	case user.UsenetStreaming && !plans.UsenetStreamDisabled:
 		if sfiles, sname, ssize, ok := h.usenetStreamEntry(r.Context(), user.ID, contentHash); ok {
 			files, status, size = sfiles, "downloaded", ssize
 			if sname != "" {

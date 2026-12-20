@@ -15,7 +15,6 @@ import (
 	"github.com/torrin-app/torrin/shared/jobs"
 	"github.com/torrin-app/torrin/shared/plans"
 	"github.com/torrin-app/torrin/shared/usenet/download"
-	"github.com/torrin-app/torrin/shared/usenet/indexer"
 	"github.com/torrin-app/torrin/shared/usenet/nzb"
 )
 
@@ -28,6 +27,10 @@ func (s *Server) setUsenetStreaming(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan := middleware.GetPlan(r)
+	if req.Enabled && plans.UsenetStreamDisabled {
+		web.WriteError(w, 403, "usenet streaming is temporarily disabled")
+		return
+	}
 	if req.Enabled && !plan.SystemUsenet && !plans.CanBYOK(plan.ID) {
 		web.WriteError(w, 403, "usenet streaming requires a plan with usenet")
 		return
@@ -39,9 +42,32 @@ func (s *Server) setUsenetStreaming(w http.ResponseWriter, r *http.Request) {
 	web.WriteJSON(w, 200, map[string]bool{"usenet_streaming": req.Enabled})
 }
 
+func (s *Server) setArrOnDemand(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if json.NewDecoder(r.Body).Decode(&req) != nil {
+		web.WriteError(w, 400, "enabled required")
+		return
+	}
+	if req.Enabled && !plans.CanBYOK(middleware.GetPlan(r).ID) {
+		web.WriteError(w, 403, "on-demand downloads require a paid plan")
+		return
+	}
+	if err := s.Users.SetArrOnDemand(r.Context(), middleware.GetUser(r).ID, req.Enabled); err != nil {
+		web.WriteError(w, 500, "could not save your changes")
+		return
+	}
+	web.WriteJSON(w, 200, map[string]bool{"arr_on_demand": req.Enabled})
+}
+
 func (s *Server) streamUsenetResult(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUser(r)
 	plan := middleware.GetPlan(r)
+	if plans.UsenetStreamDisabled {
+		web.WriteError(w, 403, "usenet streaming is temporarily disabled, download it to cache instead")
+		return
+	}
 	if !user.UsenetStreaming {
 		web.WriteError(w, 403, "enable usenet streaming in settings first")
 		return
@@ -68,12 +94,15 @@ func (s *Server) streamUsenetResult(w http.ResponseWriter, r *http.Request) {
 	if req.Source == "system" {
 		req.NZBURL = ""
 	}
-	client := pickSource(sources, req.Source, req.NZBURL)
-	if client == nil {
+	body, notFound, upstream, err := s.downloadNZB(r.Context(), user.ID, plan.ID, sources, req.Source, req.ID, req.NZBURL, req.Category)
+	if notFound {
 		web.WriteError(w, 404, "indexer not found")
 		return
 	}
-	body, err := client.DownloadNZB(&indexer.Result{ID: req.ID, NZBURL: req.NZBURL, Category: req.Category})
+	if upstream != "" {
+		web.WriteError(w, 502, "indexer: "+upstream)
+		return
+	}
 	if err != nil {
 		web.WriteError(w, 502, "failed to download NZB")
 		return
@@ -116,7 +145,7 @@ func (s *Server) mintUsenetStreamLink(ctx context.Context, userID string, body [
 }
 
 func (s *Server) usenetStreamOverlay(ctx context.Context, user *auth.User, body []byte, parsed *nzb.NZB, job *jobs.Job) {
-	if !user.UsenetStreaming || len(job.StreamURLs) > 0 {
+	if !user.UsenetStreaming || plans.UsenetStreamDisabled || len(job.StreamURLs) > 0 {
 		return
 	}
 	kind, direct := download.Classify(parsed)
@@ -132,7 +161,7 @@ func (s *Server) usenetStreamOverlay(ctx context.Context, user *auth.User, body 
 }
 
 func (s *Server) applyUsenetStreamLink(ctx context.Context, user *auth.User, job *jobs.Job) {
-	if job.Source != jobs.SourceUsenet || user == nil || !user.UsenetStreaming || len(job.StreamURLs) > 0 {
+	if job.Source != jobs.SourceUsenet || user == nil || !user.UsenetStreaming || plans.UsenetStreamDisabled || len(job.StreamURLs) > 0 {
 		return
 	}
 	if job.Status == jobs.StatusComplete || job.Status == jobs.StatusSeeding {

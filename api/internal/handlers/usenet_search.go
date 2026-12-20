@@ -3,8 +3,8 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +13,7 @@ import (
 	"github.com/torrin-app/torrin/api/internal/web"
 	"github.com/torrin-app/torrin/shared/cinemeta"
 	"github.com/torrin-app/torrin/shared/jobs"
+	"github.com/torrin-app/torrin/shared/manifest"
 	"github.com/torrin-app/torrin/shared/plans"
 	"github.com/torrin-app/torrin/shared/usenet/indexer"
 )
@@ -53,6 +54,10 @@ func (s *Server) resolveSources(ctx context.Context, userID string, plan plans.P
 func (s *Server) usenetSearch(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUser(r)
 	plan := middleware.GetPlan(r)
+	if plans.UsenetBlocked(user.ID) {
+		web.WriteError(w, 503, "usenet is temporarily disabled, it will be back soon")
+		return
+	}
 	sources := s.resolveSources(r.Context(), user.ID, plan)
 	if len(sources) == 0 {
 		web.WriteError(w, 400, "configure a usenet indexer first")
@@ -69,9 +74,13 @@ func (s *Server) usenetSearch(w http.ResponseWriter, r *http.Request) {
 	if limit > usenetMaxPage {
 		limit = usenetMaxPage
 	}
-	p := indexer.Params{IMDB: q.Get("imdb"), Query: q.Get("q"), Title: q.Get("title"), Cat: q.Get("cat"), Season: season, Episode: episode, Offset: offset, Limit: limit}
+	p := indexer.Params{IMDB: q.Get("imdb"), Query: q.Get("q"), Title: q.Get("title"), Cat: q.Get("cat"), Season: season, Episode: episode, Offset: offset, Limit: limit, Source: q.Get("source"), NoDedup: q.Get("dedup") == "false"}
 	if p.IMDB == "" && p.Query == "" {
 		web.WriteError(w, 400, "provide imdb, q, or imdb+season+ep")
+		return
+	}
+	if p.Source != "" && indexer.Find(sources, p.Source) == nil {
+		web.WriteError(w, 404, "indexer not found")
 		return
 	}
 	if p.Title == "" && p.IMDB != "" {
@@ -83,7 +92,58 @@ func (s *Server) usenetSearch(w http.ResponseWriter, r *http.Request) {
 			p.Title = t
 		}
 	}
-	web.WriteJSON(w, 200, s.usenetResults(r.Context(), user.ID, plan.ID, sources, p))
+	results := s.usenetResults(r.Context(), user.ID, plan.ID, sources, p)
+	s.markCachedResults(r.Context(), p.IMDB, results)
+	w.Header().Set("X-Offset", strconv.Itoa(offset))
+	w.Header().Set("X-Limit", strconv.Itoa(limit))
+	w.Header().Set("X-Result-Count", strconv.Itoa(len(results)))
+	web.WriteJSON(w, 200, results)
+}
+
+// markCachedResults flags search results whose release is already downloaded, so
+// clients can show a cached marker instead of listing the same file twice (once
+// cached, once as a plain grab). Match is by normalized release name against the
+// shared cache for this title -- the same signal the /cached endpoint uses --
+// which works for system-indexer results whose nzb_url is redacted.
+func (s *Server) markCachedResults(ctx context.Context, imdb string, results []indexer.Result) {
+	if s.JobsPG == nil || imdb == "" || len(results) == 0 {
+		return
+	}
+	want := map[string]bool{}
+	for i := range results {
+		want[normRelease(results[i].Title)] = false
+	}
+	list, err := s.JobsPG.ListByIMDB(ctx, imdb)
+	if err != nil {
+		return
+	}
+	for _, j := range list {
+		if j.Source != jobs.SourceUsenet {
+			continue
+		}
+		n := normRelease(j.Name)
+		if cached, tracked := want[n]; !tracked || cached {
+			continue
+		}
+		if manifest.Playable(ctx, s.Store, j.InfoHash) {
+			want[n] = true
+		}
+	}
+	for i := range results {
+		if want[normRelease(results[i].Title)] {
+			results[i].Cached = true
+		}
+	}
+}
+
+func normRelease(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 type busRequester interface {
@@ -136,6 +196,10 @@ func cachedStreamResult(job *jobs.Job, stream jobs.Stream) map[string]any {
 }
 
 func (s *Server) usenetCached(w http.ResponseWriter, r *http.Request) {
+	if plans.UsenetBlocked(middleware.GetUser(r).ID) {
+		web.WriteJSON(w, 200, []any{})
+		return
+	}
 	imdb, season, episode := parseCachedTarget(r.URL.Query().Get("imdb"))
 	if imdb == "" {
 		web.WriteJSON(w, 200, []any{})
@@ -166,6 +230,10 @@ func (s *Server) usenetCached(w http.ResponseWriter, r *http.Request) {
 func (s *Server) usenetGrab(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUser(r)
 	plan := middleware.GetPlan(r)
+	if plans.UsenetBlocked(user.ID) {
+		web.WriteError(w, 503, "usenet is temporarily disabled, it will be back soon")
+		return
+	}
 	sources := s.resolveSources(r.Context(), user.ID, plan)
 	if len(sources) == 0 {
 		web.WriteError(w, 400, "configure a usenet indexer first")
@@ -187,12 +255,15 @@ func (s *Server) usenetGrab(w http.ResponseWriter, r *http.Request) {
 	if req.Source == "system" {
 		req.NZBURL = ""
 	}
-	client := pickSource(sources, req.Source, req.NZBURL)
-	if client == nil {
+	nzbData, notFound, upstream, err := s.downloadNZB(r.Context(), user.ID, plan.ID, sources, req.Source, req.ID, req.NZBURL, req.Category)
+	if notFound {
 		web.WriteError(w, 404, "indexer not found")
 		return
 	}
-	nzbData, err := client.DownloadNZB(&indexer.Result{ID: req.ID, NZBURL: req.NZBURL, Category: req.Category})
+	if upstream != "" {
+		web.WriteError(w, 502, "indexer: "+upstream)
+		return
+	}
 	if err != nil {
 		web.WriteError(w, 502, "failed to download NZB")
 		return
@@ -201,32 +272,30 @@ func (s *Server) usenetGrab(w http.ResponseWriter, r *http.Request) {
 	s.ingestNZB(w, r, user, plan, nzbData, req.Title, imdb, req.Explicit, req.NZBURL)
 }
 
-func pickSource(sources []indexer.Source, sourceID, nzbURL string) *indexer.Client {
-	if c := indexer.Find(sources, sourceID); c != nil {
-		return c
-	}
-	if host := urlHost(nzbURL); host != "" {
-		for i := range sources {
-			if urlHost(sources[i].Client.BaseURL()) == host {
-				return sources[i].Client
+// downloadNZB fetches an NZB for a grab/stream. notFound is true when no source
+// matched; upstream carries the indexer's own error message when it rejected the
+// fetch. The fetch is direct -- the egress proxy already gives one IP, so there's
+// no reason to hop through ingest over the bus, and routing a large release's NZB
+// over the bus blew the message-size limit and stalled the grab.
+func (s *Server) downloadNZB(ctx context.Context, userID, planID string, sources []indexer.Source, source, id, nzbURL, category string) ([]byte, bool, string, error) {
+	return indexer.Download(sources, indexer.DownloadRequest{Source: source, ID: id, NZBURL: nzbURL, Category: category})
+}
+
+func (s *Server) testIndexerConn(url, apiKey, searchUA, grabUA string) error {
+	if rq, ok := s.Bus.(busRequester); ok {
+		req := indexer.TestRequest{URL: url, APIKey: apiKey, SearchUA: searchUA, GrabUA: grabUA}
+		if data, err := rq.RequestJSON(indexer.TestSubject, req, 20*time.Second); err == nil {
+			var resp indexer.TestResponse
+			if json.Unmarshal(data, &resp) == nil {
+				if resp.Error != "" {
+					return errors.New(resp.Error)
+				}
+				return nil
 			}
 		}
 	}
-	if len(sources) == 1 {
-		return sources[0].Client
-	}
-	return nil
-}
-
-func urlHost(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return ""
-	}
-	return u.Hostname()
+	_, err := indexer.NewClientUA(url, apiKey, searchUA, grabUA).SearchQuery("test", "2000", 0, 5)
+	return err
 }
 
 func normalizeIndexerURL(raw string) string {

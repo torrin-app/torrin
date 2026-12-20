@@ -17,6 +17,11 @@ func (s *Server) progressJob(w http.ResponseWriter, r *http.Request) {
 		web.WriteError(w, 404, "job not found")
 		return
 	}
+	if job.Status == jobs.StatusQueued {
+		if lead := s.inflightLeader(r.Context(), job); lead != nil {
+			job = lead
+		}
+	}
 	qb := s.Qbit
 	if job.Seed {
 		qb = s.QbitSeed
@@ -58,6 +63,19 @@ func (s *Server) progressJob(w http.ResponseWriter, r *http.Request) {
 		resp["progress"] = job.Progress
 	}
 	web.WriteJSON(w, 200, resp)
+}
+
+func (s *Server) inflightLeader(ctx context.Context, job *jobs.Job) *jobs.Job {
+	sibs, err := s.Jobs.ListByInfoHash(ctx, job.InfoHash)
+	if err != nil {
+		return nil
+	}
+	for _, sib := range sibs {
+		if sib.ID != job.ID && sib.Status.Active() && sib.Status != jobs.StatusQueued {
+			return sib
+		}
+	}
+	return nil
 }
 
 func (s *Server) liveProgress(ctx context.Context, job *jobs.Job) (float64, int64, jobs.Status) {

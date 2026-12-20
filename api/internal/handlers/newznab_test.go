@@ -69,6 +69,7 @@ func TestNewznabFeed(t *testing.T) {
 	writeNewznabFeed(w, "https://api.torrin.app", "tr_key", results)
 	body := w.Body.String()
 	checks := []string{
+		`<newznab:response offset="0" total="1"/>`, // count element, else clients show "0 results"
 		"newznab/getnzb?id=abc123",
 		"s=system",
 		"apikey=tr_key",

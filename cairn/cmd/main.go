@@ -1,3 +1,5 @@
+//go:debug tlsmlkem=0
+
 package main
 
 import (
@@ -62,6 +64,7 @@ func main() {
 		fatal("subscribe", err)
 	}
 	go reconcile(ctx, users, store, arch)
+	go backfillImdb(ctx, users)
 	if cairnStore != nil {
 		go backfillNZB(ctx, users, cairnStore)
 	}
@@ -88,6 +91,24 @@ func reconcile(ctx context.Context, users *auth.Store, store *storage.Client, ar
 				}
 			}
 			t.Reset(5 * time.Minute)
+		}
+	}
+}
+
+func backfillImdb(ctx context.Context, users *auth.Store) {
+	t := time.NewTimer(20 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if n, err := users.BackfillCairnImdb(ctx); err != nil {
+				slog.Warn("cairn: imdb backfill", "err", err)
+			} else if n > 0 {
+				slog.Info("cairn: imdb backfill", "updated", n)
+			}
+			t.Reset(10 * time.Minute)
 		}
 	}
 }

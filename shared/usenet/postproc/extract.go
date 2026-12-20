@@ -56,6 +56,13 @@ func extractRAR(first, dir string, passwords []string) error {
 	if _, err := exec.LookPath("unrar"); err == nil {
 		if err := tryPasswords(passwords, func(pw string) error { return unrarExtract(first, dir, pw) }); err == nil {
 			return nil
+		} else if len(extVideos(collectVideos(dir))) > 0 {
+			// unrar exits non-zero on a CRC error in ANY file, but scene releases
+			// bundle corrupt decoys next to the real video. If the video extracted,
+			// accept it rather than re-running the weaker rardecode (which can clobber
+			// the good file or fail outright on the same set).
+			slog.Warn("postproc: unrar reported errors but a video extracted, accepting", "err", err)
+			return nil
 		} else {
 			slog.Warn("postproc: unrar failed, falling back to rardecode", "err", err)
 		}

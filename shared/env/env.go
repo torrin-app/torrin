@@ -20,3 +20,12 @@ func Int(key string, def int64) int64 {
 	}
 	return def
 }
+
+func Bool(key string, def bool) bool {
+	if v := os.Getenv(key); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
+		}
+	}
+	return def
+}

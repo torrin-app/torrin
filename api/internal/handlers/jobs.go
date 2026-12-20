@@ -170,6 +170,7 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
 		job.StreamURLs = s.signStreams(job, r)
 	}
 	s.applyUsenetStreamLink(r.Context(), user, job)
+	s.attachFailedProviders(r.Context(), user.ID, []*jobs.Job{job})
 	web.WriteJSON(w, 200, job)
 }
 
@@ -214,6 +215,7 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		}
 		s.applyUsenetStreamLink(r.Context(), user, j)
 	}
+	s.attachFailedProviders(r.Context(), user.ID, list)
 	web.WriteJSON(w, 200, list)
 }
 

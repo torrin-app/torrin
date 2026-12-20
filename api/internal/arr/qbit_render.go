@@ -7,7 +7,7 @@ func (h *Handler) jobToQbitTorrent(j *jobs.Job, category, folder string) map[str
 	if size == 0 {
 		size = j.FileSize
 	}
-	done := j.Status == jobs.StatusComplete || j.Status == jobs.StatusSeeding
+	done := j.Status == jobs.StatusComplete || j.Status == jobs.StatusSeeding || j.Status == jobs.StatusRegistered
 	progress := j.Progress / 100
 	if progress < 0 || progress > 1 {
 		progress = 0
@@ -36,7 +36,7 @@ func qbitName(j *jobs.Job) string {
 
 func qbitState(s jobs.Status) string {
 	switch s {
-	case jobs.StatusComplete, jobs.StatusSeeding:
+	case jobs.StatusComplete, jobs.StatusSeeding, jobs.StatusRegistered:
 		return "pausedUP"
 	case jobs.StatusDownloading, jobs.StatusProcessing:
 		return "downloading"
@@ -54,7 +54,7 @@ func qbitState(s jobs.Status) string {
 }
 
 func qbitFileList(j *jobs.Job) []map[string]any {
-	done := j.Status == jobs.StatusComplete || j.Status == jobs.StatusSeeding
+	done := j.Status == jobs.StatusComplete || j.Status == jobs.StatusSeeding || j.Status == jobs.StatusRegistered
 	out := []map[string]any{}
 	for i, f := range j.Files {
 		p := float64(0)

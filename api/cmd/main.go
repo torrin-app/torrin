@@ -29,11 +29,13 @@ import (
 	"github.com/torrin-app/torrin/shared/providers"
 	"github.com/torrin-app/torrin/shared/qbit"
 	"github.com/torrin-app/torrin/shared/rclonerc"
+	"github.com/torrin-app/torrin/shared/rss"
 	"github.com/torrin-app/torrin/shared/safety"
 	"github.com/torrin-app/torrin/shared/scrape"
 	"github.com/torrin-app/torrin/shared/service"
 	"github.com/torrin-app/torrin/shared/storage"
 	"github.com/torrin-app/torrin/shared/torrentclaw"
+	"github.com/torrin-app/torrin/shared/usenet/indexer"
 )
 
 func main() {
@@ -47,6 +49,10 @@ func main() {
 	if err := providers.SetRateLimitDB(ctx, jobsRepo.Pool()); err != nil {
 		slog.Warn("rate-limit db init failed, using per-process limiter", "err", err)
 	}
+	indexer.SetSystemConcurrency(int(env.Int("SYSTEM_INDEXER_CONCURRENCY", 6)))
+	indexer.SetHTTPProxy(env.Get("INDEXER_HTTP_PROXY", ""))
+	indexer.SetRequireProxy(env.Bool("INDEXER_REQUIRE_PROXY", false))
+	rss.SetHTTPProxy(env.Get("INDEXER_HTTP_PROXY", ""))
 	users, err := auth.NewPostgres(ctx, dsn)
 	if err != nil {
 		fatal("auth db", err)
@@ -58,6 +64,17 @@ func main() {
 	plans.DayPlansEnabled = env.Get("DAY_PLANS_ENABLED", "true") != "false"
 	plans.LifetimeEnabled = env.Get("LIFETIME_ENABLED", "true") != "false"
 	plans.BlackFridayActive = env.Get("BLACK_FRIDAY_LIFETIME", "false") == "true"
+	plans.UsenetStreamDisabled = env.Get("USENET_DIRECT_STREAM_DISABLED", "false") == "true"
+	plans.UsenetDisabled = env.Get("USENET_DISABLED", "false") == "true"
+	plans.CairnDisabled = env.Get("CAIRN_DISABLED", "false") == "true"
+	if v := env.Int("HOSTER_FLEET_MONTHLY_BYTES", 0); v > 0 {
+		plans.HosterFleetMonthlyBytes = v
+	}
+	for _, id := range strings.Split(env.Get("USENET_ALLOW_USERS", ""), ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			plans.UsenetAllow[id] = true
+		}
+	}
 	auth.QuotaEnforceMonth = env.Get("INGEST_QUOTA_ENFORCE_MONTH", "")
 	middleware.SetProxySecret(env.Get("TRUSTED_PROXY_SECRET", ""))
 
@@ -170,6 +187,12 @@ func main() {
 		TurnstileSiteKey:  env.Get("TURNSTILE_SITE_KEY", ""),
 		PartnerKey:        env.Get("PARTNER_REGISTER_KEY", ""),
 		PrewarmMaxBytes:   pwMaxBytes, PrewarmMaxActive: pwMaxActive, PrewarmCapBytes: pwCapBytes,
+		CDNWarmBase:   env.Get("CDN_WARM_BASE", ""),
+		CDNChunkBytes: int64(env.Int("CDN_CHUNK_SIZE", 16<<20)),
+
+		TorrentStreamURL:    env.Get("TORRENT_STREAM_URL", ""),
+		TorrentStreamPublic: env.Get("TORRENT_STREAM_PUBLIC", ""),
+		TorrentStreamKey:    env.Get("TORRENT_STREAM_SIGNING_KEY", env.Get("SIGNING_KEY", "")),
 	})
 
 	mux := http.NewServeMux()
@@ -238,6 +261,11 @@ func main() {
 		defer t.Stop()
 		for {
 			jobsRepo.SweepColdPulls(ctx)
+			if gated, zombies, err := jobsRepo.SweepStaleJobs(ctx); err != nil {
+				slog.Warn("stale job sweep failed", "err", err)
+			} else if gated > 0 || zombies > 0 {
+				slog.Info("stale job sweep", "quota_expired", gated, "zombie_downloads", zombies)
+			}
 			select {
 			case <-ctx.Done():
 				return

@@ -193,6 +193,7 @@ func (s *Server) redeemCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Slots.Wake()
+	s.Users.CreditReferralPoints(r.Context(), user.ID, rc.PlanID, "reseller", "")
 	s.Users.AuditLog(r.Context(), user.ID, "code_redeemed", "code="+code, clientIP(r))
 	web.WriteJSON(w, 200, map[string]any{"plan_id": rc.PlanID, "expires_at": expiresAt})
 }
@@ -220,6 +221,10 @@ func (s *Server) mintCodes(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validPeriods[req.Period] {
 		web.WriteError(w, 400, "period must be one of: monthly, yearly, lifetime, days")
+		return
+	}
+	if req.Period == "lifetime" && !plans.LifetimeEnabled {
+		web.WriteError(w, 422, "lifetime plans are no longer offered")
 		return
 	}
 	// Reseller trial codes (e.g. a 1-day Standard trial) are allowed even though

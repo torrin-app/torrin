@@ -62,6 +62,9 @@ func reconcile(ctx context.Context, repo jobs.Repository, pub *publish.Publisher
 			if !allNodes && job.Node != node {
 				continue
 			}
+			if job.Source == jobs.SourceTelegram {
+				continue
+			}
 			if cancels.has(job.ID) {
 				continue
 			}

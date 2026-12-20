@@ -18,7 +18,7 @@ type volCand struct {
 	name string
 }
 
-func orderVolumes(ctx context.Context, pools []nntpPool.ConnectionPool, n *nzb.NZB) ([]rarfs.Volume, error) {
+func orderVolumes(ctx context.Context, pools []nntpPool.ConnectionPool, n *nzb.NZB) ([]rarfs.NamedVolume, error) {
 	var cands []volCand
 	var par2Files []nzb.File
 	for _, f := range n.Files {
@@ -41,9 +41,9 @@ func orderVolumes(ctx context.Context, pools []nntpPool.ConnectionPool, n *nzb.N
 	sort.SliceStable(cands, func(i, j int) bool {
 		return rarVolNum(cands[i].name) < rarVolNum(cands[j].name)
 	})
-	vols := make([]rarfs.Volume, len(cands))
+	vols := make([]rarfs.NamedVolume, len(cands))
 	for i := range cands {
-		vols[i] = cands[i].ra
+		vols[i] = rarfs.NamedVolume{Name: cands[i].name, Volume: cands[i].ra}
 	}
 	return vols, nil
 }

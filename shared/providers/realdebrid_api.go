@@ -24,9 +24,20 @@ type rdClient struct {
 func newRDClient(apiKey string) *rdClient {
 	return &rdClient{
 		key:      apiKey,
-		http:     &http.Client{Timeout: 30 * time.Second},
+		http:     ipv4Client(30 * time.Second),
 		limiters: sharedLimiters("rd:"+apiKey, limitSpec{250, time.Minute}),
 	}
+}
+
+// RDUnlock unrestricts a hoster link via RealDebrid and returns the direct
+// download. RD serves hosts AllDebrid can't from a server (e.g. 1fichier) and
+// its links download direct from our IP over IPv4.
+func RDUnlock(ctx context.Context, rdKey, link string) (name, dl string, size int64, err error) {
+	u, err := newRDClient(rdKey).unrestrict(ctx, link)
+	if err != nil {
+		return "", "", 0, err
+	}
+	return u.Filename, u.Download, u.FileSize, nil
 }
 
 type rdTorrent struct {
@@ -47,8 +58,9 @@ func (c *rdClient) listTorrents(ctx context.Context, page, limit int) ([]rdTorre
 }
 
 type rdFile struct {
-	ID   int    `json:"id"`
-	Path string `json:"path"`
+	ID       int    `json:"id"`
+	Path     string `json:"path"`
+	Selected int    `json:"selected"`
 }
 
 type rdUnrestrict struct {

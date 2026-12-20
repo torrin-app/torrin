@@ -44,6 +44,8 @@ type Client struct {
 	apiKey     string
 	searchUA   string
 	grabUA     string
+	system     bool
+	noEgress   bool
 	httpClient *http.Client
 }
 
@@ -59,6 +61,10 @@ type Result struct {
 	IMDBYear  int       `json:"imdb_year,omitempty"`
 	Grabs     int       `json:"grabs"`
 	Source    string    `json:"source,omitempty"`
+	Indexer   string    `json:"indexer,omitempty"`
+	Cached    bool      `json:"cached,omitempty"`
+	// Streamable is nil when unprobed, else whether the release plays directly.
+	Streamable *bool `json:"streamable,omitempty"`
 }
 
 func NewClient(baseURL, apiKey string) *Client {
@@ -74,17 +80,29 @@ func NewTestClient(baseURL, apiKey string) *Client {
 }
 
 func NewSystemClient(baseURL, apiKey string) *Client {
-	return newClient(baseURL, apiKey, "", "", true)
+	c := newClient(baseURL, apiKey, "", "", true)
+	c.system = true
+	return c
 }
 
 func newClient(baseURL, apiKey, searchUA, grabUA string, allowLocal bool) *Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = safeurl.Dialer(allowLocal)
+	noEgress := false
+	if egressProxy != nil && !allowLocal {
+		// Dial the trusted proxy (allow its private address); the proxy/VPN then
+		// reaches the real indexer, so Torrin's own IP never appears to it.
+		transport.Proxy = http.ProxyURL(egressProxy)
+		transport.DialContext = safeurl.Dialer(true)
+	} else {
+		noEgress = !allowLocal && requireProxy
+		transport.DialContext = safeurl.Dialer(allowLocal)
+	}
 	return &Client{
 		baseURL:    strings.TrimRight(baseURL, "/"),
 		apiKey:     apiKey,
 		searchUA:   cmp.Or(searchUA, useragent.Indexer),
 		grabUA:     grabUA,
+		noEgress:   noEgress,
 		httpClient: &http.Client{Timeout: 15 * time.Second, Transport: transport},
 	}
 }
@@ -167,10 +185,17 @@ func (c *Client) DownloadNZB(result *Result) ([]byte, error) {
 		return nil, fmt.Errorf("download nzb: %w", err)
 	}
 	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	// Indexers report rejections (daily/slot limits, bad key) either as a non-200
+	// or, annoyingly, as a 200 with an error document in place of the NZB. Surface
+	// the indexer's own message so it isn't mistaken for a Torrin failure.
+	if msg := parseIndexerError(body); msg != "" {
+		return nil, &UpstreamError{Message: msg}
+	}
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("download nzb: status %d", resp.StatusCode)
 	}
-	return io.ReadAll(resp.Body)
+	return body, nil
 }
 
 func (c *Client) resolveGrabUA(category string) string {
@@ -181,6 +206,10 @@ func (c *Client) resolveGrabUA(category string) string {
 }
 
 func (c *Client) get(rawURL, userAgent string) (*http.Response, error) {
+	if c.noEgress {
+		return nil, fmt.Errorf("indexer egress proxy required but not configured")
+	}
+	defer c.acquire()()
 	var lastErr error
 	for attempt := 1; attempt <= getAttempts; attempt++ {
 		if attempt > 1 {

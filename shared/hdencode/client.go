@@ -21,6 +21,13 @@ import (
 
 const base = "https://hdencode.org"
 
+const (
+	solverBusyRetries = 6
+	solverBusyBackoff = 15 * time.Second
+)
+
+var revealGate = make(chan struct{}, 1)
+
 type Result = release.Result
 
 type Client struct {
@@ -43,7 +50,7 @@ func NewClient(solverURL string) *Client {
 	jar, _ := cookiejar.New(nil)
 	return &Client{
 		http:      &http.Client{Timeout: 20 * time.Second, Transport: tr, Jar: jar},
-		solveHTTP: &http.Client{Timeout: 120 * time.Second},
+		solveHTTP: &http.Client{Timeout: 180 * time.Second},
 		solverURL: strings.TrimRight(solverURL, "/"),
 		cache:     map[string]entry{},
 		cacheTTL:  2 * time.Hour,
@@ -67,7 +74,7 @@ func (c *Client) search(ctx context.Context, imdbID string, season, episode int)
 	}
 	c.mu.Unlock()
 
-	doc, err := c.fetch(ctx, http.MethodGet, base+"/?s="+url.QueryEscape(imdbID), nil)
+	doc, err := c.fetchDoc(ctx, base+"/?s="+url.QueryEscape(imdbID))
 	if err != nil {
 		return nil, err
 	}
@@ -112,22 +119,22 @@ func stripURL(err error) error {
 }
 
 func (c *Client) solve(ctx context.Context, postURL string) (*goquery.Document, error) {
-	body, _ := json.Marshal(map[string]string{"url": postURL})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.solverURL+"/resolve", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
+	select {
+	case revealGate <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.solveHTTP.Do(req)
+	defer func() { <-revealGate }()
+
+	data, err := c.postSolver(ctx, "/resolve", postURL)
 	if err != nil {
-		return nil, fmt.Errorf("hdencode reveal: %w", stripURL(err))
+		return nil, fmt.Errorf("hdencode reveal: %w", err)
 	}
-	defer resp.Body.Close()
 	var out struct {
 		HTML  string `json:"html"`
 		Error string `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("hdencode solver decode: %w", err)
 	}
 	if out.Error != "" {
@@ -136,30 +143,68 @@ func (c *Client) solve(ctx context.Context, postURL string) (*goquery.Document, 
 	return goquery.NewDocumentFromReader(strings.NewReader(out.HTML))
 }
 
+func (c *Client) postSolver(ctx context.Context, path, target string) ([]byte, error) {
+	body, _ := json.Marshal(map[string]string{"url": target})
+	var lastErr error
+	for attempt := 0; attempt < solverBusyRetries; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.solverURL+path, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := c.solveHTTP.Do(req)
+		if err != nil {
+			return nil, stripURL(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			lastErr = fmt.Errorf("solver busy")
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(solverBusyBackoff):
+			}
+			continue
+		}
+		return data, nil
+	}
+	return nil, lastErr
+}
+
 func (c *Client) fetch(ctx context.Context, method, u string, body io.Reader) (*goquery.Document, error) {
 	return release.FetchDoc(ctx, c.http, method, u, body)
+}
+
+// fetchDoc GETs a page through the Cloudflare-solving browser when a solver is
+// configured (hdencode's front edge 403s plain requests), else fetches directly.
+func (c *Client) fetchDoc(ctx context.Context, u string) (*goquery.Document, error) {
+	if c.solverURL == "" {
+		return c.fetch(ctx, http.MethodGet, u, nil)
+	}
+	html, err := c.FetchRaw(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	return goquery.NewDocumentFromReader(strings.NewReader(html))
 }
 
 func (c *Client) FetchRaw(ctx context.Context, pageURL string) (string, error) {
 	if c.solverURL == "" {
 		return "", errors.New("hdencode solver not configured")
 	}
-	body, _ := json.Marshal(map[string]string{"url": pageURL})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.solverURL+"/fetch", bytes.NewReader(body))
+	data, err := c.postSolver(ctx, "/fetch", pageURL)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("hdencode fetch: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.solveHTTP.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("hdencode fetch: %w", stripURL(err))
-	}
-	defer resp.Body.Close()
 	var out struct {
 		Body  string `json:"body"`
 		Error string `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.Unmarshal(data, &out); err != nil {
 		return "", fmt.Errorf("hdencode solver decode: %w", err)
 	}
 	if out.Error != "" {

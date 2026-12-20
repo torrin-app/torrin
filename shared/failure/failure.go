@@ -31,6 +31,20 @@ func Message(err error) string {
 	return ""
 }
 
+// CodeOf returns the stable machine-readable code for a failure (e.g.
+// "incomplete_release"), so clients can match on a code instead of parsing the
+// human message. Unknown errors collapse to the generic code; nil returns "".
+func CodeOf(err error) string {
+	var f *Failure
+	if errors.As(err, &f) {
+		return f.Code
+	}
+	if err != nil {
+		return Generic.Code
+	}
+	return ""
+}
+
 var (
 	Blocked        = &Failure{"blocked", "blocked by content policy"}
 	EngineDown     = &Failure{"engine_down", "download engine unavailable, please retry"}
@@ -47,5 +61,6 @@ var (
 	Stalled        = &Failure{"stalled", "download stalled: the provider stopped sending data before the release finished"}
 	Incomplete     = &Failure{"incomplete_release", "this release is incomplete on the provider (missing articles) and couldn't be assembled"}
 	Upstream       = &Failure{"upstream", "source temporarily unavailable, please retry"}
+	QuotaExpired   = &Failure{"quota_expired", "removed: you were over your monthly download limit; add it again after your limit resets"}
 	Generic        = &Failure{"generic", "download failed, please retry"}
 )

@@ -30,6 +30,7 @@ type AdminJob struct {
 	InfoHash  string    `json:"info_hash"`
 	Name      string    `json:"name"`
 	Source    string    `json:"source"`
+	Cairn     bool      `json:"cairn"`
 	Status    string    `json:"status"`
 	Node      string    `json:"node"`
 	Error     string    `json:"error,omitempty"`
@@ -42,8 +43,9 @@ func (p *Postgres) AdminListJobs(ctx context.Context, status, q string, limit, o
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	query := `SELECT j.id, j.user_id, COALESCE(u.email,''), j.info_hash, j.name, j.source, j.status,
-			COALESCE(j.node,''), COALESCE(j.error,''), j.file_size, j.created_at, j.updated_at
+	query := `SELECT j.id, j.user_id, COALESCE(u.email,''), j.info_hash, j.name, j.source,
+			EXISTS(SELECT 1 FROM cairn_archives c WHERE c.info_hash=j.info_hash) AS cairn,
+			j.status, COALESCE(j.node,''), COALESCE(j.error,''), j.file_size, j.created_at, j.updated_at
 		FROM jobs j LEFT JOIN users u ON u.id=j.user_id WHERE 1=1`
 	args := []any{}
 	i := 1
@@ -68,7 +70,7 @@ func (p *Postgres) AdminListJobs(ctx context.Context, status, q string, limit, o
 	out := []AdminJob{}
 	for rows.Next() {
 		var j AdminJob
-		if rows.Scan(&j.ID, &j.UserID, &j.Email, &j.InfoHash, &j.Name, &j.Source, &j.Status,
+		if rows.Scan(&j.ID, &j.UserID, &j.Email, &j.InfoHash, &j.Name, &j.Source, &j.Cairn, &j.Status,
 			&j.Node, &j.Error, &j.FileSize, &j.CreatedAt, &j.UpdatedAt) == nil {
 			out = append(out, j)
 		}

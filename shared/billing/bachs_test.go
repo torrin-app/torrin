@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/torrin-app/torrin/shared/plans"
 )
 
 func TestBachsCreateCheckout(t *testing.T) {
@@ -74,6 +76,30 @@ func TestBachsCreateSubscriptionCheckout(t *testing.T) {
 	}
 	if _, hasAmount := item["amount"]; hasAmount {
 		t.Errorf("recurring checkout must not send an amount, got %v", item)
+	}
+}
+
+func TestBachsBlackFridaySkipsSubscription(t *testing.T) {
+	plans.BlackFridayActive = true
+	defer func() { plans.BlackFridayActive = false }()
+
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&got)
+		json.NewEncoder(w).Encode(map[string]any{"checkout_url": "https://checkout.bachs.io/c/bf"})
+	}))
+	defer srv.Close()
+
+	b := NewBachsHandler(srv.URL, "sk", "whsec", "prod_1", "standard-monthly:prod_sub", "", "https://torrin.app", "", nil)
+	if _, err := b.CreateCheckout(context.Background(), "a@b.com", "standard", "monthly", 0); err != nil {
+		t.Fatal(err)
+	}
+	item := got["product_cart"].([]any)[0].(map[string]any)
+	if item["product_id"] != "prod_1" {
+		t.Errorf("black friday monthly should use the one-time product, got %v", item)
+	}
+	if item["amount"] != "4.49" {
+		t.Errorf("black friday monthly must send the discounted amount 4.49, got %v", item["amount"])
 	}
 }
 

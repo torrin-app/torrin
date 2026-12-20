@@ -68,12 +68,12 @@ func (t *torbox) Fetch(ctx context.Context, magnet, infoHash string) (*Result, e
 		}
 	}
 
-	tor, err := t.listTorrent(ctx, id)
+	tor, err := t.waitReady(ctx, id)
 	if err != nil {
 		release()
 		return nil, err
 	}
-	if !tor.DownloadFinished || !tor.DownloadPresent {
+	if tor == nil {
 		release()
 		return nil, nil
 	}
@@ -118,6 +118,33 @@ type tbTorrent struct {
 	DownloadFinished bool     `json:"download_finished"`
 	DownloadPresent  bool     `json:"download_present"`
 	Files            []tbFile `json:"files"`
+}
+
+var (
+	tbReadyAttempts = 10
+	tbReadyInterval = 2 * time.Second
+)
+
+// waitReady polls a just-added cached torrent until TorBox finishes importing it.
+// A cached magnet reports download_finished only a few seconds after createtorrent,
+// so a single immediate check would wrongly miss and fall through to another
+// provider holding a partial copy. nil = not ready before the deadline.
+func (t *torbox) waitReady(ctx context.Context, id int) (*tbTorrent, error) {
+	for i := 0; i < tbReadyAttempts; i++ {
+		tor, err := t.listTorrent(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if tor.DownloadFinished && tor.DownloadPresent {
+			return tor, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(tbReadyInterval):
+		}
+	}
+	return nil, nil
 }
 
 func (t *torbox) listTorrent(ctx context.Context, id int) (*tbTorrent, error) {

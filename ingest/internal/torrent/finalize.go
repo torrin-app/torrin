@@ -66,9 +66,18 @@ func (r *Runner) finalize(ctx context.Context, job *jobs.Job, hash string, t *qb
 			if !video.IsVideo(f.Name) {
 				continue
 			}
+			// f.Name is the file's path within the torrent, led by the torrent's
+			// root folder (which webdav already represents as the release folder);
+			// strip it and keep only the inner sub-directory.
+			rel := strings.TrimPrefix(f.Name, t.Name+"/")
+			dir := filepath.Dir(rel)
+			if dir == "." {
+				dir = ""
+			}
 			pubFiles = append(pubFiles, publish.File{
 				Name: filepath.Base(f.Name),
 				Path: filepath.Join(t.SavePath, f.Name),
+				Dir:  dir,
 				Size: f.Size,
 			})
 		}

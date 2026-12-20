@@ -19,6 +19,7 @@ type Policy struct {
 	PrewarmColdTTL   int   // days a never-watched prewarmed title is kept
 	StorageCapBytes  int64 // soft cap; over this the budget pass reclaims cold content
 	BudgetGraceDays  int   // budget pass never touches content idle fewer than this many days
+	DupTTL           int   // days before a redundant near-dup copy ages out (0 = off)
 }
 
 var DefaultPolicy = Policy{
@@ -28,12 +29,14 @@ var DefaultPolicy = Policy{
 	PrewarmColdTTL:   14,
 	StorageCapBytes:  300_000_000_000,
 	BudgetGraceDays:  3,
+	DupTTL:           0,
 }
 
 const largeFileBytes int64 = 50_000_000_000
 
 type Repo interface {
 	GetEvictionCandidates(ctx context.Context, node string) ([]jobs.EvictionCandidate, error)
+	RedundantDupes(ctx context.Context) (map[string]struct{}, error)
 	GetTotalCachedSize(ctx context.Context, node string) (int64, error)
 	ListByInfoHash(ctx context.Context, infoHash string) ([]*jobs.Job, error)
 	Update(ctx context.Context, j *jobs.Job) error
@@ -71,9 +74,23 @@ func (e *Engine) RunDaily(ctx context.Context) {
 		return
 	}
 
+	var redundant map[string]struct{}
+	if e.policy.DupTTL > 0 {
+		if redundant, err = e.repo.RedundantDupes(ctx); err != nil {
+			slog.Warn("eviction: redundant-dupe lookup failed, skipping dedup pass", "err", err)
+			redundant = nil
+		}
+	}
+
 	var evicted, freed int64
 	for _, c := range candidates {
-		if reason := e.ttlVerdict(c); reason != "" {
+		reason := e.ttlVerdict(c)
+		if reason == "" && redundant != nil && c.DaysSinceAccess >= e.policy.DupTTL {
+			if _, dup := redundant[c.InfoHash]; dup {
+				reason = fmt.Sprintf("redundant copy (better copy kept), %d days inactive", c.DaysSinceAccess)
+			}
+		}
+		if reason != "" {
 			if e.evict(ctx, c.InfoHash) == nil {
 				evicted++
 				freed += c.FileSize

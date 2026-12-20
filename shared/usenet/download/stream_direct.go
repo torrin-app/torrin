@@ -21,6 +21,7 @@ const (
 	KindNone Kind = iota
 	KindDirect
 	KindArchive
+	Kind7z
 )
 
 var ErrNotDirectStreamable = errors.New("usenet: not streamable")
@@ -30,10 +31,26 @@ func Classify(n *nzb.NZB) (Kind, nzb.File) {
 		return KindDirect, f
 	}
 	for _, f := range n.Files {
+		if is7zName(strings.ToLower(FileName(f))) {
+			return Kind7z, nzb.File{}
+		}
+	}
+	par2, data := false, false
+	for _, f := range n.Files {
 		name := strings.ToLower(FileName(f))
-		if isRarName(name) || strings.Contains(name, ".par2") {
+		if isRarName(name) {
 			return KindArchive, nzb.File{}
 		}
+		if strings.Contains(name, ".par2") {
+			par2 = true
+		} else if !isOptional(name) {
+			data = true
+		}
+	}
+	// par2 is recovery data, not content: it implies an archive set only when a
+	// real data file sits alongside it. A par2-only NZB has nothing to download.
+	if par2 && data {
+		return KindArchive, nzb.File{}
 	}
 	return KindNone, nzb.File{}
 }
@@ -55,6 +72,8 @@ func OpenStream(ctx context.Context, pools []nntpPool.ConnectionPool, n *nzb.NZB
 		}
 		prewarmVolumes(vols)
 		return openArchiveVols(vols)
+	case Kind7z:
+		return open7z(ctx, pools, n)
 	}
 	return nil, 0, ErrNotDirectStreamable
 }
@@ -62,7 +81,7 @@ func OpenStream(ctx context.Context, pools []nntpPool.ConnectionPool, n *nzb.NZB
 // prewarmVolumes fetches each volume's leading bytes concurrently so the
 // sequential rarfs header walk hits warm per-volume caches instead of a
 // round-trip per volume (an N-volume archive otherwise opens in N serial fetches).
-func prewarmVolumes(vols []rarfs.Volume) {
+func prewarmVolumes(vols []rarfs.NamedVolume) {
 	parallelDo(len(vols), openConcurrency, func(i int) {
 		vols[i].Size() // rarfs walk calls Size() per volume (fetches the last segment)
 		buf := make([]byte, 64*1024)
@@ -88,16 +107,48 @@ func parallelDo(n, bound int, fn func(i int)) {
 	wg.Wait()
 }
 
-func openArchiveVols(vols []rarfs.Volume) (io.ReaderAt, int64, error) {
+func openArchiveVols(vols []rarfs.NamedVolume) (io.ReaderAt, int64, error) {
+	return openArchiveDepth(vols, 0)
+}
+
+func openArchiveDepth(vols []rarfs.NamedVolume, depth int) (io.ReaderAt, int64, error) {
 	arc, err := rarfs.Open(vols)
 	if err != nil {
 		return nil, 0, err
 	}
-	inner := pickInner(arc)
-	if inner == nil {
-		return nil, 0, errors.New("usenet: no streamable video in archive")
+	if depth < maxNestDepth {
+		if nested := innerRarVolumes(arc); len(nested) > 0 {
+			if ra, size, err := openArchiveDepth(nested, depth+1); err == nil {
+				return ra, size, nil
+			}
+		}
 	}
-	return inner.ReaderAt(vols), inner.Size, nil
+	if inner := pickInner(arc); inner != nil {
+		rs, err := arc.Open(inner.Name)
+		if err != nil {
+			return nil, 0, err
+		}
+		return &seekReaderAt{rs: rs}, inner.Size, nil
+	}
+	return nil, 0, errors.New("usenet: no streamable video in archive")
+}
+
+type seekReaderAt struct {
+	mu sync.Mutex
+	rs io.ReadSeeker
+}
+
+func (s *seekReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.rs.Seek(off, io.SeekStart); err != nil {
+		return 0, err
+	}
+	n, err := io.ReadFull(s.rs, p)
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		err = io.EOF
+	}
+	return n, err
 }
 
 func pickInner(a *rarfs.Archive) *rarfs.Entry {

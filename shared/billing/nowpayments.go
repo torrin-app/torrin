@@ -198,5 +198,5 @@ func (n *NowPaymentsHandler) activate(ctx context.Context, meta map[string]strin
 	}
 	days := 0
 	fmt.Sscanf(meta["days"], "%d", &days)
-	applyCryptoPlan(ctx, n.users, user, email, saleID, planID, meta["period"], "nowpayments", days)
+	applyCryptoPlan(ctx, n.users, user, email, saleID, planID, meta["period"], "nowpayments", days, "")
 }

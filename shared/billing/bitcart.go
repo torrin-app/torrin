@@ -304,7 +304,7 @@ func (b *BitcartHandler) activate(ctx context.Context, inv *bitcartInvoice) {
 	}
 	days := 0
 	fmt.Sscanf(inv.Metadata["days"], "%d", &days)
-	applyCryptoPlan(ctx, b.users, user, email, inv.ID, planID, inv.Metadata["period"], "bitcart", days)
+	applyCryptoPlan(ctx, b.users, user, email, inv.ID, planID, inv.Metadata["period"], "bitcart", days, "")
 }
 
 func cryptoExpiry(period string, days int) time.Time {

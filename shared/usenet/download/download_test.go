@@ -1,13 +1,9 @@
 package download
 
 import (
-	"bufio"
 	"context"
 	"errors"
-	"fmt"
-	"net"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -15,81 +11,6 @@ import (
 	sharedusenet "github.com/torrin-app/torrin/shared/usenet"
 	"github.com/torrin-app/torrin/shared/usenet/nzb"
 )
-
-type mockNNTPServer struct {
-	listener net.Listener
-	done     chan struct{}
-	mu       sync.Mutex
-	commands []string
-}
-
-func newMockNNTPServer(t *testing.T) *mockNNTPServer {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &mockNNTPServer{listener: ln, done: make(chan struct{})}
-	go s.serve()
-	return s
-}
-
-func (s *mockNNTPServer) serve() {
-	defer close(s.done)
-	conn, err := s.listener.Accept()
-	if err != nil {
-		return
-	}
-	defer conn.Close()
-	fmt.Fprint(conn, "200 mock nntp ready\r\n")
-	scanner := bufio.NewScanner(conn)
-	for scanner.Scan() {
-		command := scanner.Text()
-		s.mu.Lock()
-		s.commands = append(s.commands, command)
-		s.mu.Unlock()
-		switch {
-		case strings.HasPrefix(command, "AUTHINFO USER "):
-			fmt.Fprint(conn, "381 password required\r\n")
-		case strings.HasPrefix(command, "AUTHINFO PASS "):
-			fmt.Fprint(conn, "281 authentication accepted\r\n")
-		case command == "DATE":
-			fmt.Fprint(conn, "111 20260830010101\r\n")
-		case command == "GROUP alt.test":
-			fmt.Fprint(conn, "211 1 1 1 alt.test\r\n")
-		case command == "BODY <part-1>":
-			fmt.Fprint(conn, "222 1 <part-1> body follows\r\n=ybegin line=128 size=4 name=x.bin\r\nklmn\r\n=yend size=4\r\n.\r\n")
-		case command == "QUIT":
-			fmt.Fprint(conn, "205 closing connection\r\n")
-			return
-		default:
-			fmt.Fprint(conn, "500 unexpected command\r\n")
-		}
-	}
-}
-
-func (s *mockNNTPServer) close(t *testing.T) {
-	t.Helper()
-	s.listener.Close()
-	select {
-	case <-s.done:
-	case <-time.After(time.Second):
-		t.Fatal("mock NNTP server did not stop")
-	}
-}
-
-func (s *mockNNTPServer) addr() (string, int) {
-	host, port, _ := net.SplitHostPort(s.listener.Addr().String())
-	var n int
-	fmt.Sscanf(port, "%d", &n)
-	return host, n
-}
-
-func (s *mockNNTPServer) commandLog() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return strings.Join(s.commands, "\n")
-}
 
 type blockingGetPool struct {
 	entered chan struct{}
@@ -136,6 +57,23 @@ func TestFetchSegmentAllMissing(t *testing.T) {
 	}
 	if _, err := fetchSegment(context.Background(), make([]nntpPool.ConnectionPool, 3), "mid", "grp"); err == nil {
 		t.Fatal("all providers missing should return an error")
+	}
+}
+
+func TestFetchSegmentTransientNotMissing(t *testing.T) {
+	orig := fetchOne
+	defer func() { fetchOne = orig }()
+	var calls int
+	fetchOne = func(_ context.Context, _ nntpPool.ConnectionPool, _, _ string) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			return nil, errors.New("dial tcp: connection refused")
+		}
+		return nil, errors.New("430 no such article")
+	}
+	_, err := fetchSegment(context.Background(), make([]nntpPool.ConnectionPool, 2), "mid", "grp")
+	if err == nil || isArticleMissing(err) {
+		t.Fatalf("unreachable primary + missing fallback must not count as missing: err=%v missing=%v", err, isArticleMissing(err))
 	}
 }
 

@@ -65,6 +65,7 @@ func FanOut(ctx context.Context, sources []Source, perTimeout time.Duration, fn 
 			}
 			for i := range res {
 				res[i].Source = src.ID
+				res[i].Indexer = src.Label
 			}
 			mu.Lock()
 			merged = append(merged, res...)

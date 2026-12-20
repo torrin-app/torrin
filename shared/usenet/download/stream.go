@@ -1,6 +1,7 @@
 package download
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/torrin-app/torrin/shared/usenet/nzb"
@@ -9,6 +10,7 @@ import (
 
 func Streamable(n *nzb.NZB) (nzb.File, bool) {
 	var vid nzb.File
+	var data []nzb.File
 	found := 0
 	for _, f := range n.Files {
 		name := strings.ToLower(FileName(f))
@@ -21,6 +23,7 @@ func Streamable(n *nzb.NZB) (nzb.File, bool) {
 		if isOptional(name) {
 			continue
 		}
+		data = append(data, f)
 		if video.IsVideo(name) {
 			vid = f
 			found++
@@ -28,6 +31,14 @@ func Streamable(n *nzb.NZB) (nzb.File, bool) {
 	}
 	if found == 1 {
 		return vid, true
+	}
+	// Obfuscated single-file post: one substantial data file named like a hash
+	// with no extension. It's almost always the video (SABnzbd/NZBGet assume the
+	// same), so stream it directly instead of failing as "no video".
+	const minVideoBytes = 50 << 20
+	if found == 0 && len(data) == 1 &&
+		filepath.Ext(FileName(data[0])) == "" && data[0].Size() >= minVideoBytes {
+		return data[0], true
 	}
 	return nzb.File{}, false
 }

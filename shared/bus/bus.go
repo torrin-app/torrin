@@ -40,6 +40,9 @@ func Connect(url string) (*Bus, error) {
 func (b *Bus) Close() { b.nc.Close() }
 
 func (b *Bus) Publish(subject string, v any) error {
+	if b == nil || b.nc == nil {
+		return nil
+	}
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err

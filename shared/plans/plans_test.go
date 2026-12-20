@@ -194,16 +194,44 @@ func TestCairnListedForPaidPlans(t *testing.T) {
 		}
 		return false
 	}
-	for _, id := range []string{"starter", "standard", "pro"} {
+	for _, id := range []string{"standard", "pro"} {
 		p, _ := Get(id)
 		if !has(p.Features, "Cairn permanent archive") {
 			t.Errorf("%s should list 'Cairn permanent archive'", id)
+		}
+		if !has(p.Features, "Torrent direct streaming") {
+			t.Errorf("%s should list 'Torrent direct streaming'", id)
 		}
 		if has(p.Features, "Cairn archive (restore needs Standard)") {
 			t.Errorf("%s must not gate cairn restore behind Standard", id)
 		}
 	}
-	if p, _ := Get("free"); has(p.Features, "Cairn permanent archive") {
-		t.Error("free should not list Cairn")
+	for _, id := range []string{"free", "starter"} {
+		if p, _ := Get(id); has(p.Features, "Cairn permanent archive") || has(p.Features, "Hoster link support") || has(p.Features, "Torrent direct streaming") {
+			t.Errorf("%s should not list Cairn, Hoster, or direct streaming", id)
+		}
+	}
+}
+
+func TestDailyUsenetBytes(t *testing.T) {
+	cases := map[string]int64{"free": 0, "starter": 0, "standard": 100_000_000_000, "pro": 200_000_000_000}
+	for id, want := range cases {
+		p, _ := Get(id)
+		if p.DailyUsenetBytes != want {
+			t.Errorf("%s DailyUsenetBytes = %d, want %d", id, p.DailyUsenetBytes, want)
+		}
+	}
+}
+
+func TestEffectiveDailyUsenetCap(t *testing.T) {
+	base := int64(200_000_000_000)
+	if got := EffectiveDailyUsenetCap(base, 0); got != base {
+		t.Errorf("no waste: cap = %d, want %d", got, base)
+	}
+	if got := EffectiveDailyUsenetCap(base, base+1); got != base/2 {
+		t.Errorf("over-waste must halve: cap = %d, want %d", got, base/2)
+	}
+	if got := EffectiveDailyUsenetCap(0, 0); got != 0 {
+		t.Errorf("zero base: cap = %d, want 0", got)
 	}
 }

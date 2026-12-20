@@ -2,7 +2,10 @@ package rarfs
 
 import (
 	"errors"
+	"fmt"
 	"io"
+
+	"github.com/nwaples/rardecode/v2"
 )
 
 type Volume interface {
@@ -10,130 +13,154 @@ type Volume interface {
 	Size() (int64, error)
 }
 
-type frag struct {
-	vol    int
-	off    int64
-	length int64
-}
-
 type Entry struct {
 	Name       string
 	Size       int64
 	Streamable bool
-	frags      []frag
 }
 
 type Archive struct {
 	Entries []Entry
+	rfs     *rardecode.RarFS
 }
 
-var (
-	rar4Sig = []byte("Rar!\x1a\x07\x00")
-	rar5Sig = []byte("Rar!\x1a\x07\x01\x00")
-)
-
-func Open(vols []Volume) (*Archive, error) {
+func Open(vols []NamedVolume) (*Archive, error) {
 	if len(vols) == 0 {
 		return nil, errors.New("rarfs: no volumes")
 	}
-	head, err := readSlice(vols[0], 0, 8)
-	if err != nil || len(head) < 7 {
-		return nil, errors.New("rarfs: unreadable first volume")
+	fsys := newVolFS(vols)
+	first := vols[0].Name
+	files, err := rardecode.List(first, rardecode.FileSystem(fsys), rardecode.SkipCheck)
+	if err != nil {
+		return nil, fmt.Errorf("rarfs: list: %w", err)
 	}
-	byName := map[string]*Entry{}
-	var order []string
-	var walk func(Volume, int, map[string]*Entry, *[]string) error
-	switch {
-	case len(head) >= 8 && string(head[:8]) == string(rar5Sig):
-		walk = walkRar5
-	case string(head[:7]) == string(rar4Sig):
-		walk = walkRar4
-	default:
-		return nil, errors.New("rarfs: not a rar archive")
+	rfs, err := rardecode.OpenFS(first, rardecode.FileSystem(fsys), rardecode.SkipCheck)
+	if err != nil {
+		return nil, fmt.Errorf("rarfs: openfs: %w", err)
 	}
-	for i, v := range vols {
-		if err := walk(v, i, byName, &order); err != nil {
-			return nil, err
+	a := &Archive{rfs: rfs}
+	for _, f := range files {
+		if f.Mode().IsDir() {
+			continue
 		}
-	}
-	a := &Archive{}
-	for _, n := range order {
-		a.Entries = append(a.Entries, *byName[n])
+		e := Entry{Name: f.Name, Size: f.UnPackedSize}
+		if !f.UnKnownSize {
+			e.Size = f.UnPackedSize
+		}
+		if size, seekable, ok := entrySize(rfs, f.Name); ok {
+			e.Streamable = seekable
+			if seekable {
+				e.Size = size
+			}
+		}
+		a.Entries = append(a.Entries, e)
 	}
 	return a, nil
 }
 
-func addFrag(byName map[string]*Entry, order *[]string, name string, size int64, streamable bool, f frag) {
-	e := byName[name]
-	if e == nil {
-		e = &Entry{Name: name, Size: size, Streamable: streamable}
-		byName[name] = e
-		*order = append(*order, name)
+func entrySize(rfs *rardecode.RarFS, name string) (int64, bool, bool) {
+	f, err := rfs.Open(name)
+	if err != nil {
+		return 0, false, false
 	}
-	if size > e.Size {
-		e.Size = size
+	defer f.Close()
+	s, ok := f.(io.Seeker)
+	if !ok {
+		return 0, false, true
 	}
-	e.frags = append(e.frags, f)
+	size, err := s.Seek(0, io.SeekEnd)
+	if err != nil {
+		return 0, true, true
+	}
+	return size, true, true
 }
 
-type entryReader struct {
-	e    *Entry
-	vols []Volume
+func (a *Archive) Open(name string) (io.ReadSeekCloser, error) {
+	f, size, err := openEntry(a.rfs, name)
+	if err != nil {
+		return nil, err
+	}
+	return &readSeekCloser{rfs: a.rfs, name: name, f: f, size: size}, nil
 }
 
-func (e *Entry) ReaderAt(vols []Volume) io.ReaderAt { return &entryReader{e: e, vols: vols} }
-
-func (r *entryReader) ReadAt(p []byte, off int64) (int, error) {
-	total := 0
-	for total < len(p) {
-		o := off + int64(total)
-		var base int64
-		hit := false
-		for _, f := range r.e.frags {
-			if o < base+f.length {
-				want := int(base + f.length - o)
-				if want > len(p)-total {
-					want = len(p) - total
-				}
-				n, err := r.vols[f.vol].ReadAt(p[total:total+want], f.off+(o-base))
-				total += n
-				if err != nil && !errors.Is(err, io.EOF) {
-					return total, err
-				}
-				hit = true
-				break
-			}
-			base += f.length
-		}
-		if !hit {
-			return total, io.EOF
-		}
+func openEntry(rfs *rardecode.RarFS, name string) (io.ReadSeekCloser, int64, error) {
+	f, err := rfs.Open(name)
+	if err != nil {
+		return nil, 0, fmt.Errorf("rarfs: open %q: %w", name, err)
 	}
-	return total, nil
+	rs, ok := f.(io.ReadSeeker)
+	if !ok {
+		f.Close()
+		return nil, 0, fmt.Errorf("rarfs: entry %q not seekable", name)
+	}
+	size, err := rs.Seek(0, io.SeekEnd)
+	if err != nil {
+		f.Close()
+		return nil, 0, fmt.Errorf("rarfs: size %q: %w", name, err)
+	}
+	if _, err := rs.Seek(0, io.SeekStart); err != nil {
+		f.Close()
+		return nil, 0, fmt.Errorf("rarfs: rewind %q: %w", name, err)
+	}
+	return struct {
+		io.ReadSeeker
+		io.Closer
+	}{rs, f}, size, nil
 }
 
-func readSlice(v Volume, off int64, n int) ([]byte, error) {
-	buf := make([]byte, n)
-	m, err := v.ReadAt(buf, off)
-	if m > 0 {
-		return buf[:m], nil
-	}
-	if err == nil {
+type readSeekCloser struct {
+	rfs  *rardecode.RarFS
+	name string
+	f    io.ReadSeekCloser
+	size int64
+	pos  int64
+}
+
+func (r *readSeekCloser) Read(p []byte) (int, error) {
+	n, err := r.f.Read(p)
+	r.pos += int64(n)
+	if errors.Is(err, rardecode.ErrShortFile) {
 		err = io.EOF
 	}
-	return nil, err
+	return n, err
 }
 
-func uvint(b []byte, pos int) (uint64, int, bool) {
-	var val uint64
-	var shift uint
-	for i := 0; pos+i < len(b) && i < 10; i++ {
-		c := b[pos+i]
-		val |= uint64(c&0x7f) << shift
-		if c&0x80 == 0 {
-			return val, pos + i + 1, true
-		}
-		shift += 7
+func (r *readSeekCloser) Seek(offset int64, whence int) (int64, error) {
+	var abs int64
+	switch whence {
+	case io.SeekStart:
+		abs = offset
+	case io.SeekCurrent:
+		abs = r.pos + offset
+	case io.SeekEnd:
+		abs = r.size + offset
+	default:
+		return 0, errors.New("rarfs: invalid whence")
 	}
-	return 0, pos, false
+	if abs < 0 {
+		return 0, errors.New("rarfs: negative seek")
+	}
+	if err := r.reopen(abs); err != nil {
+		return 0, err
+	}
+	r.pos = abs
+	return abs, nil
 }
+
+func (r *readSeekCloser) reopen(off int64) error {
+	f, _, err := openEntry(r.rfs, r.name)
+	if err != nil {
+		return err
+	}
+	if off > 0 {
+		if _, err := f.Seek(off, io.SeekStart); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	r.f.Close()
+	r.f = f
+	return nil
+}
+
+func (r *readSeekCloser) Close() error { return r.f.Close() }

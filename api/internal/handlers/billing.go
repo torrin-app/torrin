@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/torrin-app/torrin/api/internal/middleware"
 	"github.com/torrin-app/torrin/api/internal/web"
@@ -59,6 +60,11 @@ func (s *Server) cryptoCheckout(w http.ResponseWriter, r *http.Request) {
 	web.WriteJSON(w, 200, map[string]any{"checkout_url": url})
 }
 
+func hasActiveRecurringSub(user *auth.User, period string) bool {
+	return user.SubscriptionID != "" && user.ExpiresAt.After(time.Now()) &&
+		(period == "monthly" || period == "yearly")
+}
+
 func (s *Server) bachsCheckout(w http.ResponseWriter, r *http.Request) {
 	if s.Bachs == nil || !s.Bachs.CheckoutEnabled() {
 		web.WriteError(w, 503, "card payments not available")
@@ -66,6 +72,19 @@ func (s *Server) bachsCheckout(w http.ResponseWriter, r *http.Request) {
 	}
 	user, req, ok := checkoutRequest(w, r)
 	if !ok {
+		return
+	}
+	if hasActiveRecurringSub(user, req.Period) {
+		if custID, _ := s.Users.BachsCustomerID(r.Context(), user.ID); custID != "" {
+			if url, err := s.Bachs.CreatePortalSession(r.Context(), custID); err == nil {
+				web.WriteJSON(w, 409, map[string]any{
+					"error":      "you already have a subscription; change your plan from Manage Subscription",
+					"portal_url": url,
+				})
+				return
+			}
+		}
+		web.WriteError(w, 409, "you already have a subscription; use Manage Subscription to change your plan")
 		return
 	}
 	url, err := s.Bachs.CreateCheckout(r.Context(), user.Email, req.Plan, req.Period, req.Days)

@@ -99,3 +99,18 @@ func TestTotalBytes(t *testing.T) {
 		t.Errorf("totalBytes = %d, want 350", totalBytes(j))
 	}
 }
+
+func TestDispositionName(t *testing.T) {
+	cases := map[string]string{
+		`attachment; filename="The.Show.S01E01.1080p.WEB.nzb"`: "The.Show.S01E01.1080p.WEB.nzb",
+		`attachment; filename=Movie.2021.1080p.nzb`:            "Movie.2021.1080p.nzb",
+		``:               "",
+		`inline`:         "",
+		`garbage; ;; ;;`: "",
+	}
+	for cd, want := range cases {
+		if got := dispositionName(cd); got != want {
+			t.Errorf("dispositionName(%q) = %q, want %q", cd, got, want)
+		}
+	}
+}
