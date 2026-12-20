@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/torrin-app/torrin/shared/blob"
 	"github.com/torrin-app/torrin/shared/blobstore"
 	"github.com/torrin-app/torrin/shared/crypto"
+	"github.com/torrin-app/torrin/shared/env"
 	"github.com/torrin-app/torrin/shared/failure"
 	"github.com/torrin-app/torrin/shared/jobs"
 	"github.com/torrin-app/torrin/shared/manifest"
@@ -31,6 +33,7 @@ var VerifyVideo = true
 type File struct {
 	Name string
 	Path string
+	Dir  string
 	Size int64
 }
 
@@ -45,6 +48,7 @@ type Store interface {
 type BlobIndex interface {
 	LookupBlob(ctx context.Context, contentKey string) (*jobs.Blob, error)
 	AddBlobRef(ctx context.Context, infoHash string, idx int, contentKey string, size int64, encrypted bool) error
+	AddTrackHash(ctx context.Context, infoHash string, idx int, name string, bytes int64, videoHash string, audioHashes []string) error
 }
 
 type RuntimeSource interface {
@@ -57,23 +61,35 @@ type nodeStore struct {
 }
 
 type Publisher struct {
-	repo   jobs.Repository
-	store  Store
-	node   string
-	blobs  BlobIndex
-	cipher *crypto.Stream
-	caches []*rclonerc.Client
-	bs     *blobstore.Uploader
-	rt     RuntimeSource
-	nodes  map[string]*nodeStore
-	usage  func(context.Context, string, int64) error
-	target func(context.Context, string, int64) string
+	repo      jobs.Repository
+	store     Store
+	node      string
+	blobs     BlobIndex
+	cipher    *crypto.Stream
+	caches    []*rclonerc.Client
+	bs        *blobstore.Uploader
+	rt        RuntimeSource
+	nodes     map[string]*nodeStore
+	usage     func(context.Context, string, int64) error
+	target    func(context.Context, string, int64) string
+	trackHash bool
+
+	warmURLs   []string
+	warmSecret string
+	warmHTTP   *http.Client
+
+	slotMu  sync.Mutex
+	slots   map[string]chan struct{}
+	slotCfg map[string]int
+	slotCap capFunc
+	slotPer int64
 }
 
 func New(repo jobs.Repository, store Store, node string, blobs BlobIndex, cipher *crypto.Stream, caches []*rclonerc.Client) *Publisher {
 	return &Publisher{
 		repo: repo, store: store, node: node, blobs: blobs, cipher: cipher, caches: caches,
-		bs: blobstore.New(store, blobs, cipher, uploadStallTimeout),
+		bs:        blobstore.New(store, blobs, cipher, uploadStallTimeout),
+		trackHash: env.Bool("TRACK_HASH_ENABLED", false),
 	}
 }
 
@@ -122,21 +138,6 @@ func (p *Publisher) meterDownload(ctx context.Context, job *jobs.Job, files []Fi
 	p.MeterBytes(ctx, job.UserID, job.Seed, dl)
 }
 
-func usableFiles(job *jobs.Job, files []File) []File {
-	var kept []File
-	for _, f := range files {
-		if f.Size < minVideoFileSize {
-			slog.Warn("publish: dropping undersized file", "name", f.Name, "bytes", f.Size)
-			if !job.Seed {
-				os.Remove(f.Path)
-			}
-			continue
-		}
-		kept = append(kept, f)
-	}
-	return kept
-}
-
 func (p *Publisher) Publish(ctx context.Context, job *jobs.Job, files []File) error {
 	p.meterDownload(ctx, job, files)
 
@@ -158,6 +159,13 @@ func (p *Publisher) Publish(ctx context.Context, job *jobs.Job, files []File) er
 		}
 	}
 	p.repo.Update(ctx, job)
+
+	release, ok := p.acquireSlot(ctx, job.Node)
+	if !ok {
+		return ctx.Err()
+	}
+	defer release()
+
 	store, bs := p.storeFor(job.Node)
 
 	var mfFiles []manifest.File
@@ -185,6 +193,13 @@ func (p *Publisher) Publish(ctx context.Context, job *jobs.Job, files []File) er
 					vidDur = info.DurationSec
 				}
 			}
+			if p.trackHash {
+				dur := 0.0
+				if mi != nil {
+					dur = mi.DurationSec
+				}
+				p.recordTrackHash(ctx, job.InfoHash, i, f, dur)
+			}
 		}
 		ck, err := blob.ContentKey(f.Path, f.Size)
 		if err != nil {
@@ -200,7 +215,7 @@ func (p *Publisher) Publish(ctx context.Context, job *jobs.Job, files []File) er
 			os.Remove(f.Path)
 		}
 		total += f.Size
-		mfFiles = append(mfFiles, manifest.File{FileName: f.Name, DirectURL: key, FileSize: f.Size, Crc32: crc, Enc: enc, MediaInfo: mi})
+		mfFiles = append(mfFiles, manifest.File{FileName: f.Name, DirectURL: key, FileSize: f.Size, Crc32: crc, Enc: enc, MediaInfo: mi, Dir: f.Dir})
 	}
 	if len(mfFiles) == 0 {
 		return failure.Newf("incomplete", "no playable files, likely a corrupt or partial download")
@@ -278,6 +293,7 @@ func (p *Publisher) refreshCaches(ctx context.Context, node, infoHash string, wr
 		}(c)
 	}
 	wg.Wait()
+	p.warmEdge(ctx, infoHash)
 }
 
 func (p *Publisher) CompleteFromCache(ctx context.Context, node, infoHash string) (bool, error) {
@@ -300,7 +316,7 @@ func (p *Publisher) CompleteFromCache(ctx context.Context, node, infoHash string
 func (p *Publisher) complete(ctx context.Context, node, infoHash, name string, files []manifest.File, total int64) error {
 	jobFiles := make([]jobs.File, len(files))
 	for i, f := range files {
-		jobFiles[i] = jobs.File{Index: i, Name: f.FileName, Size: f.FileSize, Key: f.DirectURL, Enc: f.Enc, MediaInfo: f.MediaInfo}
+		jobFiles[i] = jobs.File{Index: i, Name: f.FileName, Size: f.FileSize, Key: f.DirectURL, Enc: f.Enc, MediaInfo: f.MediaInfo, Dir: f.Dir}
 	}
 	siblings, err := p.repo.ListByInfoHash(ctx, infoHash)
 	if err != nil {

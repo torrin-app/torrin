@@ -18,6 +18,10 @@ const (
 	StatusComplete    Status = "complete"
 	StatusFailed      Status = "failed"
 	StatusEvicted     Status = "evicted"
+	// StatusRegistered is a parked stub: the *arr added the release but nothing
+	// is downloaded until a viewer plays it. It consumes no download slot, disk
+	// budget, or quota, and transitions to StatusPending on first read.
+	StatusRegistered Status = "registered"
 )
 
 var activeStatuses = []Status{StatusPending, StatusQueued, StatusDownloading, StatusProcessing, StatusPublishing, StatusSeeding}
@@ -70,31 +74,34 @@ const (
 )
 
 type Job struct {
-	ID           string    `json:"id"`
-	UserID       string    `json:"user_id,omitempty"`
-	InfoHash     string    `json:"info_hash"`
-	Name         string    `json:"name"`
-	Magnet       string    `json:"magnet,omitempty"`
-	Source       Source    `json:"source"`
-	Status       Status    `json:"status"`
-	Seed         bool      `json:"seed,omitempty"`
-	BudgetGated  bool      `json:"-"`
-	InputKey     string    `json:"-"`
-	Error        string    `json:"error,omitempty"`
-	Files        []File    `json:"files,omitempty"`
-	SelectedIdxs []int     `json:"selected_indexes,omitempty"`
-	IMDBID       string    `json:"imdb_id,omitempty"`
-	Season       int       `json:"season,omitempty"`
-	Episode      int       `json:"episode,omitempty"`
-	FileSize     int64     `json:"file_size"`
-	MaxBytes     int64     `json:"max_bytes"`
-	Priority     int       `json:"priority"`
-	Progress     float64   `json:"progress,omitempty"`
-	Speed        int64     `json:"speed,omitempty"`
-	Node         string    `json:"node,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
-	StreamURLs   []Stream  `json:"stream_urls,omitempty"`
+	ID              string    `json:"id"`
+	UserID          string    `json:"user_id,omitempty"`
+	InfoHash        string    `json:"info_hash"`
+	Name            string    `json:"name"`
+	Magnet          string    `json:"magnet,omitempty"`
+	Source          Source    `json:"source"`
+	Status          Status    `json:"status"`
+	Seed            bool      `json:"seed,omitempty"`
+	BudgetGated     bool      `json:"-"`
+	InputKey        string    `json:"-"`
+	Error           string    `json:"error,omitempty"`
+	FailCode        string    `json:"fail_code,omitempty"`
+	Files           []File    `json:"files,omitempty"`
+	SelectedIdxs    []int     `json:"selected_indexes,omitempty"`
+	IMDBID          string    `json:"imdb_id,omitempty"`
+	Season          int       `json:"season,omitempty"`
+	Episode         int       `json:"episode,omitempty"`
+	FileSize        int64     `json:"file_size"`
+	MaxBytes        int64     `json:"max_bytes"`
+	Priority        int       `json:"priority"`
+	Progress        float64   `json:"progress,omitempty"`
+	Speed           int64     `json:"speed,omitempty"`
+	RecoverAttempts int       `json:"-"`
+	Node            string    `json:"node,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	StreamURLs      []Stream  `json:"stream_urls,omitempty"`
+	Providers       []string  `json:"providers,omitempty"` // computed at read-time: the user's own backbones (BYOK) on a failed usenet job
 }
 
 // ConsumesDownloadSlot reports whether a job reserves one of the user's
@@ -119,6 +126,9 @@ type File struct {
 	Key       string          `json:"key,omitempty"`
 	Enc       bool            `json:"enc,omitempty"`
 	MediaInfo *mediainfo.Info `json:"media_info,omitempty"`
+	// Dir is the file's original sub-directory within the torrent (empty for a
+	// root file), kept so the webdav mount can rebuild the folder structure.
+	Dir string `json:"dir,omitempty"`
 }
 
 func (j *Job) FileSizes() []int64 {

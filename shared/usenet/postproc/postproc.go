@@ -1,23 +1,14 @@
 package postproc
 
 import (
-	"bytes"
-	"errors"
-	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/gabriel-vasile/mimetype"
 	"github.com/torrin-app/torrin/shared/video"
 )
-
-// ErrUnrepairable means a par2 set was present but the release is too damaged
-// (missing articles) for par2 to repair, so publishing it would ship a corrupt
-// file. The job should fail instead.
-var ErrUnrepairable = errors.New("postproc: release incomplete, par2 cannot repair")
 
 type File struct {
 	Name string
@@ -30,11 +21,65 @@ func Process(dir string, passwords []string, release string) ([]File, error) {
 	if err := repair(dir); err != nil {
 		return nil, err
 	}
-	if err := extract(dir, passwords); err != nil {
-		return nil, err
-	}
+	extractErr := extract(dir, passwords)
 	logDir(dir)
-	return nameVideos(collectVideos(dir), release), nil
+	vids := collectVideos(dir)
+	// Scene releases often bundle a corrupt/decoy file (e.g. a .bin) next to the
+	// real video, so unrar exits non-zero even though the named video extracted
+	// cleanly. When a properly-named video is present, trust it and drop the junk.
+	if ext := extVideos(vids); len(ext) > 0 {
+		return nameVideos(ext, release), nil
+	}
+	if extractErr != nil {
+		return nil, extractErr
+	}
+	if len(vids) == 0 {
+		// Obfuscated posts name the video like a hash with no extension, and some
+		// containers (mp4 with moov-at-end) don't sniff as video. If nothing was
+		// detected, fall back to the largest real file -- the video is almost
+		// always the biggest thing in a release (SABnzbd/NZBGet do the same).
+		vids = largestFallback(dir)
+	}
+	return nameVideos(vids, release), nil
+}
+
+func extVideos(files []File) []File {
+	var out []File
+	for _, f := range files {
+		if video.IsVideo(f.Name) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func largestFallback(dir string) []File {
+	const minVideoBytes = 50 << 20
+	var best File
+	filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || isSample(path, d.Name()) || isJunkFile(d.Name()) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || info.Size() <= best.Size {
+			return nil
+		}
+		best = File{Name: d.Name(), Path: path, Size: info.Size()}
+		return nil
+	})
+	if best.Size < minVideoBytes {
+		return nil
+	}
+	slog.Info("postproc: no detectable video, using largest file", "name", best.Name, "size", best.Size)
+	return []File{best}
+}
+
+func isJunkFile(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".par2", ".nfo", ".sfv", ".txt", ".jpg", ".jpeg", ".png", ".srr", ".nzb", ".srt", ".sub", ".idx":
+		return true
+	}
+	return false
 }
 
 func nameVideos(files []File, release string) []File {
@@ -74,7 +119,10 @@ func videoExt(path, name string) string {
 			return e
 		}
 	}
-	return filepath.Ext(name)
+	if e := filepath.Ext(name); e != "" {
+		return e
+	}
+	return ".mkv" // undetectable (e.g. encrypted-then-decrypted obfuscated video): default to the most lenient container
 }
 
 func logDir(dir string) {
@@ -89,102 +137,6 @@ func logDir(dir string) {
 		slog.Info("postproc: scratch file", "name", d.Name(), "size", size, "is_video", video.IsVideo(d.Name()))
 		return nil
 	})
-}
-
-func repair(dir string) error {
-	ensurePar2Ext(dir)
-	par2 := findPar2(dir)
-	if par2 == "" {
-		slog.Info("postproc: no par2 set found, skipping repair", "dir", dir)
-		return nil
-	}
-	if _, err := exec.LookPath("par2"); err != nil {
-		slog.Warn("postproc: par2 binary missing, cannot repair/deobfuscate")
-		return nil
-	}
-	cmd := exec.Command("par2", "repair", filepath.Base(par2))
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	tail := strings.TrimSpace(string(out))
-	if len(tail) > 400 {
-		tail = tail[len(tail)-400:]
-	}
-	code := exitCode(err)
-	slog.Info("postproc: par2 repair", "file", filepath.Base(par2), "exit", code, "out", tail)
-	return repairVerdict(code)
-}
-
-func exitCode(err error) int {
-	if err == nil {
-		return 0
-	}
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		return ee.ExitCode()
-	}
-	return -1
-}
-
-// repairVerdict maps a par2cmdline exit code to a result. 0 = files complete or
-// repaired, 1 = repair was possible; both are fine. 2+ mean the set is damaged
-// beyond repair (2 not enough blocks, 4 par files corrupt, 5 repaired-but-still-
-// corrupt, etc.) so the release must not be published.
-func repairVerdict(code int) error {
-	if code == 0 || code == 1 {
-		return nil
-	}
-	return ErrUnrepairable
-}
-
-var par2Magic = []byte("PAR2\x00PKT")
-
-func ensurePar2Ext(dir string) {
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		if e.IsDir() || strings.HasSuffix(strings.ToLower(e.Name()), ".par2") {
-			continue
-		}
-		p := filepath.Join(dir, e.Name())
-		if !hasMagic(p, par2Magic) {
-			continue
-		}
-		renamed := p + ".par2"
-		if _, err := os.Stat(renamed); err == nil {
-			continue
-		}
-		if err := os.Rename(p, renamed); err != nil {
-			slog.Warn("postproc: could not add .par2 extension", "file", e.Name(), "err", err)
-		}
-	}
-}
-
-func findPar2(dir string) string {
-	if v := firstGlob(dir, "*.par2"); v != "" {
-		return v
-	}
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		if p := filepath.Join(dir, e.Name()); hasMagic(p, par2Magic) {
-			return p
-		}
-	}
-	return ""
-}
-
-func hasMagic(path string, magic []byte) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	buf := make([]byte, len(magic))
-	if _, err := io.ReadFull(f, buf); err != nil {
-		return false
-	}
-	return bytes.Equal(buf, magic)
 }
 
 func collectVideos(dir string) []File {

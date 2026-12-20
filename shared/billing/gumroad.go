@@ -147,6 +147,7 @@ func (g *GumroadHandler) handleSale(ctx context.Context, v url.Values) {
 
 	if recurrence == "monthly" || recurrence == "yearly" {
 		g.userStore.CreditReferral(ctx, user.ID)
+		g.userStore.CreditReferralPoints(ctx, user.ID, planID, "gumroad", "")
 	}
 }
 
@@ -194,6 +195,7 @@ func (g *GumroadHandler) handleDispute(ctx context.Context, v url.Values) {
 		return
 	}
 	g.userStore.UpdatePlan(ctx, user.ID, "free", "", "", "", time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
+	g.userStore.ClawbackReferralPointsByUser(ctx, user.ID)
 	g.userStore.AuditLog(ctx, user.ID, "dispute_auto_suspended", "email="+email, "")
 	slog.Warn("DISPUTE: account auto-suspended", "email", email, "user_id", user.ID)
 }

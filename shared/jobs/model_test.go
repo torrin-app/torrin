@@ -2,8 +2,23 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 )
+
+func TestJobFailureJSON(t *testing.T) {
+	b, _ := json.Marshal(&Job{Status: StatusFailed, Error: "missing articles", FailCode: "incomplete_release", Providers: []string{"news.eweka.nl"}})
+	s := string(b)
+	for _, want := range []string{`"fail_code":"incomplete_release"`, `"providers":["news.eweka.nl"]`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("job json missing %s in %s", want, s)
+		}
+	}
+	if clean, _ := json.Marshal(&Job{Status: StatusComplete}); strings.Contains(string(clean), "fail_code") || strings.Contains(string(clean), "providers") {
+		t.Errorf("empty fail fields should omit: %s", clean)
+	}
+}
 
 func TestColdPullAllowedUnlimited(t *testing.T) {
 	p := &Postgres{}

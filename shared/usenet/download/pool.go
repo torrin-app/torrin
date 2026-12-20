@@ -75,7 +75,10 @@ func poolConfig(c Credentials, maxConnErrors uint32) *nntpPool.Config {
 	}
 }
 
-const poolIdleTimeout = 5 * time.Minute
+// poolIdleTimeout recycles idle connections well before a provider -- or the
+// keepalive-less socat relay in front of one -- silently drops them, so the
+// pool never hands out a dead connection that would stall a BODY read.
+const poolIdleTimeout = 45 * time.Second
 
 var (
 	poolLinger = 5 * time.Minute

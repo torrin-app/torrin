@@ -118,6 +118,10 @@ func (r *Runner) RunNZB(ctx context.Context, job *jobs.Job, data []byte) error {
 	}
 	slog.Info("usenet nzb ok", "job", job.ID, "name", parsed.Name(), "files", len(parsed.Files), "size_gb", parsed.TotalSize()/1e9)
 
+	if kind, _ := download.Classify(parsed); kind == download.KindNone {
+		return failure.NoVideo // par2-only / no content: nothing to assemble
+	}
+
 	if job.Name == "" {
 		job.Name = parsed.Name()
 	}
@@ -210,6 +214,23 @@ func (r *Runner) fetchToFiles(ctx context.Context, job *jobs.Job, parsed *nzb.NZ
 		return nil, fmt.Errorf("connect usenet: %w", err)
 	}
 	defer release()
+
+	pcCtx, pcCancel := context.WithTimeout(ctx, 30*time.Second)
+	h := download.PrecheckHealth(pcCtx, pools, parsed)
+	pcCancel()
+	if !h.OK {
+		slog.Warn("usenet: release incomplete on backbone, skipping download",
+			"job", job.ID, "missing_pct", int(h.MissingPct*100), "repair_pct", int(h.RepairPct*100), "sampled", h.Sampled)
+		return nil, failure.Incomplete
+	}
+
+	vCtx, vCancel := context.WithTimeout(ctx, 30*time.Second)
+	playable := download.VerifyPlayable(vCtx, pools, parsed)
+	vCancel()
+	if !playable {
+		slog.Warn("usenet: video header missing on backbone, skipping download", "job", job.ID)
+		return nil, failure.Incomplete
+	}
 
 	dlCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

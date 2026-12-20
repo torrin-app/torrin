@@ -21,7 +21,7 @@ import (
 	"github.com/torrin-app/torrin/shared/providers"
 )
 
-func process(ctx context.Context, repo jobs.Repository, users *auth.Store, reg *providers.RateRegistry, dr *debrid.Runner, tr, sr *torrent.Runner, ur *usenet.Runner, hr *hoster.Runner, rel *release.Runner, yr *ytdlp.Runner, uf *release.UsenetFallback, b *bus.Bus, ban screen.BanFunc, cancels *cancelRegistry, g *gate, a events.Assigned) {
+func process(ctx context.Context, repo jobs.Repository, users *auth.Store, reg *providers.RateRegistry, dr *debrid.Runner, tr, sr *torrent.Runner, ur *usenet.Runner, hr *hoster.Runner, rel *release.Runner, yr *ytdlp.Runner, uf *release.UsenetFallback, b *bus.Bus, ban screen.BanFunc, cancels *cancelRegistry, g, ug *gate, a events.Assigned) {
 	job, err := repo.Get(ctx, a.JobID)
 	if err != nil {
 		slog.Error("load job", "id", a.JobID, "err", err)
@@ -45,9 +45,18 @@ func process(ctx context.Context, repo jobs.Repository, users *auth.Store, reg *
 	{
 		inner := done
 		done = func() {
-			if job.UserID != "" && job.UserID != "prewarm" && !job.Seed && tally.Unpublished() {
-				if n := tally.Downloaded.Load(); n > 0 {
-					users.AddIngestUsage(context.WithoutCancel(ctx), job.UserID, n)
+			hoster := job.Source == jobs.SourceHoster || job.Source == jobs.SourceHDEncode || job.Source == jobs.SourceScenerls
+			if job.UserID != "" && job.UserID != "prewarm" && !job.Seed {
+				uctx := context.WithoutCancel(ctx)
+				if tally.Unpublished() {
+					if n := tally.Downloaded.Load(); n > 0 {
+						users.AddIngestUsage(uctx, job.UserID, n)
+						if hoster {
+							users.AddDebridUsage(uctx, job.UserID, "hoster", n)
+						}
+					}
+				} else if hoster && job.FileSize > 0 {
+					users.AddDebridUsage(uctx, job.UserID, "hoster", job.FileSize)
 				}
 			}
 			inner()
@@ -59,6 +68,19 @@ func process(ctx context.Context, repo jobs.Repository, users *auth.Store, reg *
 		jobCtx = providers.WithRateLimiter(jobCtx, reg.Acquire(job.UserID, bps))
 		inner := done
 		done = func() { reg.Release(job.UserID); inner() }
+	}
+
+	// Cap concurrent usenet downloads so a backlog (e.g. everything the reconcile
+	// re-assigns after a restart) drains gradually instead of flooding the shared
+	// provider pool; acquired before the global gate so a waiting job holds no
+	// download slot. USENET_MAX_CONCURRENT=0 disables the cap.
+	if job.Source == jobs.SourceUsenet {
+		if !ug.acquire(jobCtx) {
+			done()
+			return
+		}
+		inner := done
+		done = func() { ug.release(); inner() }
 	}
 
 	if job.Source != jobs.SourceCrossSeed {

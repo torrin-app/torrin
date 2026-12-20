@@ -1,9 +1,12 @@
+//go:debug tlsmlkem=0
+
 package main
 
 import (
 	"context"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/torrin-app/torrin/shared/auth"
 	"github.com/torrin-app/torrin/shared/crypto"
@@ -12,6 +15,7 @@ import (
 	"github.com/torrin-app/torrin/shared/rclonerc"
 	"github.com/torrin-app/torrin/shared/service"
 	"github.com/torrin-app/torrin/shared/usenet/download"
+	"github.com/torrin-app/torrin/shared/usenet/nuvio"
 	"github.com/torrin-app/torrin/stream/internal/server"
 )
 
@@ -36,12 +40,15 @@ func main() {
 		slog.Error("storage key", "err", err)
 	}
 	srv := server.New(store, env.Get("CORS_ORIGIN", "*"), env.Get("API_URL", ""), cipher)
+	srv.SetWarmSecret(env.Get("STREAM_INTERNAL_SECRET", ""))
+	srv.SetUsenetDisabled(env.Get("USENET_DISABLED", "false") == "true", strings.Split(env.Get("USENET_ALLOW_USERS", ""), ","))
+	srv.SetCairnDisabled(env.Get("CAIRN_DISABLED", "false") == "true")
 	cairnStore := service.CairnStore()
 	if cairnStore == nil {
 		cairnStore = store
 	}
 	srv.SetCairn(cairnStore, nil)
-	if host := env.Get("USENET_HOST", ""); host != "" {
+	if creds := systemUsenetCreds(); len(creds) > 0 {
 		maxConns := int(env.Int("USENET_MAXCONNS", 20))
 		if maxConns < 1 {
 			maxConns = 20
@@ -54,17 +61,13 @@ func main() {
 			maxPerUser = maxConns
 		}
 		srv.SetCairnLimits(maxConns, maxPerUser)
-		pools, release, poolErr := download.AcquireSharedMulti([]download.Credentials{{
-			Host: host, Port: int(env.Int("USENET_PORT", 563)),
-			Username: env.Get("USENET_USER", ""), Password: env.Get("USENET_PASS", ""),
-			SSL: env.Get("USENET_SSL", "true") != "false", MaxConns: maxConns,
-		}})
+		pools, release, poolErr := download.AcquireSharedMulti(creds)
 		if poolErr != nil {
 			slog.Warn("stream: cairn usenet disabled", "err", poolErr)
 		} else {
 			defer release()
 			srv.SetCairn(cairnStore, download.NewArticleFetcher(pools))
-			slog.Info("stream serving cairn archives from usenet", "host", host,
+			slog.Info("stream serving cairn archives from usenet", "providers", len(creds),
 				"max_streams", maxConns, "max_per_user", maxPerUser)
 		}
 	}
@@ -75,6 +78,7 @@ func main() {
 		if uErr == nil && jErr == nil {
 			srv.SetBYOS(users, jobsRepo, rclonerc.New(rcURL), rcURL)
 			srv.SetNodeResolver(jobsRepo.NodeForInfoHash)
+			srv.SetDownloadTokens(jobsRepo)
 			slog.Info("stream serving bring-your-own-storage via rclone", "url", rcURL)
 			if creds := systemUsenetCreds(); len(creds) > 0 {
 				srv.SetUsenet(users, creds)
@@ -85,33 +89,36 @@ func main() {
 		}
 	}
 
+	if env.Get("USENET_ENGINE", "native") == "nuvio" && env.Get("USENET_HOST", "") != "" {
+		startNuvio(srv)
+	}
+
+	startPprof()
 	slog.Info("stream server started")
 	service.Run("stream", "8084", srv.Handler(), service.WithWriteTimeout(0))
 }
 
+func startNuvio(srv *server.Server) {
+	token := env.Get("NUVIO_TOKEN", "")
+	if token == "" {
+		slog.Warn("stream: USENET_ENGINE=nuvio but NUVIO_TOKEN unset, using native")
+		return
+	}
+	url := env.Get("NUVIO_URL", "http://127.0.0.1:8099")
+	client := nuvio.NewClient(url, token)
+	if err := srv.SetNuvio(client); err != nil {
+		slog.Warn("stream: nuvio feed setup failed, using native", "err", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.Health(ctx); err != nil {
+		slog.Warn("stream: nuvio sidecar not reachable yet, falling back per-request until it is up", "url", url, "err", err)
+		return
+	}
+	slog.Info("stream: nuvio usenet engine active", "url", url)
+}
+
 func systemUsenetCreds() []download.Credentials {
-	var creds []download.Credentials
-	if host := env.Get("USENET_HOST", ""); host != "" {
-		maxConns := int(env.Int("USENET_MAXCONNS", 20))
-		if maxConns < 1 {
-			maxConns = 20
-		}
-		creds = append(creds, download.Credentials{
-			Host: host, Port: int(env.Int("USENET_PORT", 563)),
-			Username: env.Get("USENET_USER", ""), Password: env.Get("USENET_PASS", ""),
-			SSL: env.Get("USENET_SSL", "true") != "false", MaxConns: maxConns,
-		})
-	}
-	if host := env.Get("USENET_FALLBACK_HOST", ""); host != "" {
-		maxConns := int(env.Int("USENET_FALLBACK_MAXCONNS", 20))
-		if maxConns < 1 {
-			maxConns = 20
-		}
-		creds = append(creds, download.Credentials{
-			Host: host, Port: int(env.Int("USENET_FALLBACK_PORT", 563)),
-			Username: env.Get("USENET_FALLBACK_USER", ""), Password: env.Get("USENET_FALLBACK_PASS", ""),
-			SSL: env.Get("USENET_FALLBACK_SSL", "true") != "false", MaxConns: maxConns,
-		})
-	}
-	return creds
+	return download.CredentialsFromEnv()
 }

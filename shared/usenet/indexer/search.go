@@ -20,6 +20,8 @@ type Params struct {
 	Episode int
 	Offset  int
 	Limit   int
+	Source  string // scope to a single indexer id; empty = all configured
+	NoDedup bool   // return raw per-indexer results without cross-result dedup
 }
 
 type SearchRequest struct {
@@ -34,14 +36,30 @@ type SearchResponse struct {
 }
 
 func Search(ctx context.Context, sources []Source, p Params) []Result {
+	if p.Source != "" {
+		sources = filterSources(sources, p.Source)
+	}
 	merged := FanOut(ctx, sources, 18*time.Second, func(c *Client) ([]Result, error) {
 		return searchOne(c, p)
 	})
-	res := Verify(Dedup(merged), p.IMDB, p.Title, p.Season, p.Episode)
+	if !p.NoDedup {
+		merged = Dedup(merged)
+	}
+	res := Verify(merged, p.IMDB, p.Title, p.Season, p.Episode)
 	if res == nil {
 		res = []Result{}
 	}
 	return res
+}
+
+func filterSources(sources []Source, id string) []Source {
+	var out []Source
+	for _, s := range sources {
+		if s.ID == id {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func FallbackQuery(title string, season, episode int) string {

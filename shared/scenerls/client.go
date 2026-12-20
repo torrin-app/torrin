@@ -1,7 +1,9 @@
 package scenerls
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
@@ -24,10 +26,12 @@ const nfoMarker = "nfo.scene-rls.net/view/"
 const imdbMarker = "imdb.com/title/tt"
 
 type Client struct {
-	http     *http.Client
-	mu       sync.Mutex
-	cache    map[string]entry
-	cacheTTL time.Duration
+	http      *http.Client
+	solveHTTP *http.Client
+	solverURL string
+	mu        sync.Mutex
+	cache     map[string]entry
+	cacheTTL  time.Duration
 }
 
 type entry struct {
@@ -46,11 +50,47 @@ func NewClient() *Client {
 		tr.DialContext = safeurl.Dialer(false)
 	}
 	jar, _ := cookiejar.New(nil)
-	return &Client{
-		http:     &http.Client{Timeout: 20 * time.Second, Transport: tr, Jar: jar},
-		cache:    map[string]entry{},
-		cacheTTL: 2 * time.Hour,
+	solverURL := os.Getenv("SOLVER_URL")
+	if solverURL == "" {
+		solverURL = os.Getenv("HDENCODE_SOLVER_URL")
 	}
+	return &Client{
+		http:      &http.Client{Timeout: 20 * time.Second, Transport: tr, Jar: jar},
+		solveHTTP: &http.Client{Timeout: 120 * time.Second},
+		solverURL: strings.TrimRight(solverURL, "/"),
+		cache:     map[string]entry{},
+		cacheTTL:  2 * time.Hour,
+	}
+}
+
+// fetchDoc GETs a page through the Cloudflare-solving browser when a solver is
+// configured (scene-rls 403s plain requests), else fetches directly.
+func (c *Client) fetchDoc(ctx context.Context, u string) (*goquery.Document, error) {
+	if c.solverURL == "" {
+		return release.FetchDoc(ctx, c.http, http.MethodGet, u, nil)
+	}
+	body, _ := json.Marshal(map[string]string{"url": u})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.solverURL+"/fetch", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.solveHTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("scenerls solver: %w", err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Body  string `json:"body"`
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("scenerls solver decode: %w", err)
+	}
+	if out.Error != "" {
+		return nil, fmt.Errorf("scenerls solver: %s", out.Error)
+	}
+	return goquery.NewDocumentFromReader(strings.NewReader(out.Body))
 }
 
 func (c *Client) SearchMovie(ctx context.Context, title string, year int) ([]release.Result, error) {
@@ -80,7 +120,7 @@ func (c *Client) search(ctx context.Context, title, yearTag, epTag string) ([]re
 	}
 	c.mu.Unlock()
 
-	doc, err := release.FetchDoc(ctx, c.http, http.MethodGet, base+"/?s="+url.QueryEscape(query), nil)
+	doc, err := c.fetchDoc(ctx, base+"/?s="+url.QueryEscape(query))
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +171,7 @@ func (c *Client) Resolve(ctx context.Context, postURL, imdbID, title string) ([]
 	if !isPost(postURL) {
 		return nil, fmt.Errorf("not a scene-rls post url")
 	}
-	doc, err := release.FetchDoc(ctx, c.http, http.MethodGet, postURL, nil)
+	doc, err := c.fetchDoc(ctx, postURL)
 	if err != nil {
 		return nil, err
 	}

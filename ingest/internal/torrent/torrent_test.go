@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/torrin-app/torrin/shared/bus"
 	"github.com/torrin-app/torrin/shared/jobs"
 	"github.com/torrin-app/torrin/shared/qbit"
 )
@@ -85,5 +87,43 @@ func TestExtractV2Hash(t *testing.T) {
 	}
 	if got := extractV2Hash("magnet:?xt=urn:btih:abc"); got != "" {
 		t.Errorf("no btmh should yield empty, got %q", got)
+	}
+}
+
+type recoverRepo struct {
+	jobs.Repository
+}
+
+func (*recoverRepo) Update(_ context.Context, _ *jobs.Job) error { return nil }
+func (*recoverRepo) ListByInfoHash(_ context.Context, _ string) ([]*jobs.Job, error) {
+	return nil, nil
+}
+
+func TestDriveFailsAfterRecoverCap(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "auth/login"):
+			w.Write([]byte("Ok."))
+		case strings.Contains(r.URL.Path, "torrents/info"):
+			w.Write([]byte(`[]`)) // torrent missing from engine
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	r := &Runner{qb: qbit.NewClient(srv.URL, "u", "p"), repo: &recoverRepo{}, bus: &bus.Bus{}}
+	job := &jobs.Job{
+		ID: "j1", InfoHash: "aabbcc", Source: jobs.SourceTorrent,
+		Status: jobs.StatusDownloading, UpdatedAt: time.Now().Add(-time.Minute),
+	}
+
+	for i := 0; i <= maxRecoverAttempts; i++ {
+		r.drive(context.Background(), job)
+	}
+
+	if job.Status != jobs.StatusFailed {
+		t.Fatalf("job should be failed after %d recover attempts, got status=%q attempts=%d",
+			maxRecoverAttempts, job.Status, job.RecoverAttempts)
 	}
 }

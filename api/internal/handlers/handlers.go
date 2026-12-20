@@ -40,6 +40,8 @@ type CairnRepository interface {
 	GetCairnArchive(ctx context.Context, infoHash string) (nzbKey, name string, ok bool)
 	GetCairnNZB(ctx context.Context, infoHash string) ([]byte, bool)
 	AddUserCairn(ctx context.Context, userID, infoHash string) error
+	UserCairnBytes(ctx context.Context, userID string) (int64, error)
+	CairnByIMDB(ctx context.Context, imdb string) ([]auth.CairnItem, error)
 	DeleteUserCairn(ctx context.Context, userID, infoHash string) error
 	ListUserCairns(ctx context.Context, userID string) ([]auth.CairnItem, error)
 	HasUserCairn(ctx context.Context, userID, infoHash string) bool
@@ -95,6 +97,13 @@ type Deps struct {
 	PrewarmMaxBytes  int64
 	PrewarmMaxActive int
 	PrewarmCapBytes  int64
+
+	CDNWarmBase   string
+	CDNChunkBytes int64
+
+	TorrentStreamURL    string
+	TorrentStreamPublic string
+	TorrentStreamKey    string
 }
 
 type Server struct {
@@ -156,6 +165,7 @@ func (s *Server) Register(mux *http.ServeMux, authMW func(http.Handler) http.Han
 	mux.Handle("POST /api/auth/password", loginMW(http.HandlerFunc(s.setPassword)))
 	mux.Handle("GET /api/speedtest/ticket", loginMW(http.HandlerFunc(s.speedtestTicket)))
 	mux.Handle("POST /api/usenet/streaming", loginMW(http.HandlerFunc(s.setUsenetStreaming)))
+	mux.Handle("POST /api/arr/on-demand", loginMW(http.HandlerFunc(s.setArrOnDemand)))
 	mux.Handle("POST /api/billing/crypto/checkout", loginMW(http.HandlerFunc(s.cryptoCheckout)))
 	mux.Handle("POST /api/billing/bachs/checkout", loginMW(http.HandlerFunc(s.bachsCheckout)))
 	mux.Handle("POST /api/billing/bachs/portal", loginMW(http.HandlerFunc(s.bachsPortal)))
@@ -173,6 +183,7 @@ func (s *Server) Register(mux *http.ServeMux, authMW func(http.Handler) http.Han
 	mux.Handle("GET /api/jobs/{id}", authMW(http.HandlerFunc(s.getJob)))
 	mux.Handle("GET /api/jobs/{id}/progress", authMW(http.HandlerFunc(s.progressJob)))
 	mux.Handle("GET /api/jobs/{id}/zip", authMW(http.HandlerFunc(s.jobZip)))
+	mux.Handle("GET /api/jobs/{id}/download/{idx}", authMW(http.HandlerFunc(s.jobDownload)))
 	mux.Handle("POST /api/jobs/{id}/retry", authMW(http.HandlerFunc(s.retryJob)))
 	mux.Handle("POST /api/jobs/{id}/recheck", authMW(http.HandlerFunc(s.recheckJob)))
 	mux.Handle("POST /api/jobs/{id}/report-imdb", authMW(http.HandlerFunc(s.reportIMDB)))
@@ -190,6 +201,7 @@ func (s *Server) Register(mux *http.ServeMux, authMW func(http.Handler) http.Han
 	s.registerLibraryRoutes(mux, authMW)
 	s.registerUsenetRoutes(mux, authMW)
 	s.registerCairnRoutes(mux, authMW)
+	s.registerTorrentStreamRoutes(mux, authMW)
 	s.registerUsenetSearchRoutes(mux, authMW)
 	s.registerNewznabRoutes(mux)
 	s.registerTorznabRoutes(mux)

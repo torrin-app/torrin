@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
 	"html"
@@ -74,38 +75,66 @@ func clientIP(r *http.Request) string {
 	return middleware.ClientIP(r)
 }
 
-func (s *Server) signStreams(job *jobs.Job, r *http.Request) []jobs.Stream {
-	byos := false
+const (
+	streamLinkTTL   = 24 * time.Hour
+	downloadLinkTTL = 7 * 24 * time.Hour
+)
+
+func (s *Server) resolveByosNode(ctx context.Context, job *jobs.Job) (byos bool, node string) {
 	if s.Users != nil {
-		if creds, err := s.Users.GetStorageCreds(r.Context(), job.UserID); err == nil && creds != nil && creds.Enabled && creds.IsRclone() {
+		if creds, err := s.Users.GetStorageCreds(ctx, job.UserID); err == nil && creds != nil && creds.Enabled && creds.IsRclone() {
 			byos = true
 		}
 	}
-	node := job.Node
+	node = job.Node
 	if byos {
-		if n, ok := s.warmCachedNode(r.Context(), job.InfoHash); ok {
+		if n, ok := s.warmCachedNode(ctx, job.InfoHash); ok {
 			byos = false
 			if n != "" {
 				node = n
 			}
 		}
 	}
+	return byos, node
+}
+
+func (s *Server) fileURL(job *jobs.Job, i int, f jobs.File, byos bool, node string, ttl time.Duration) string {
+	key := manifest.ResolveKey(job.InfoHash, i, f.Key, f.Name)
+	var u string
+	if byos {
+		u = s.Store.SignURLNodeUser(job.Node, key, job.UserID, ttl) + "&byos=1"
+		u += "&bk=" + url.QueryEscape(manifest.Key(job.InfoHash, i, f.Name))
+	} else if _, _, _, ok := cairn.ParseStreamPath(key); ok {
+		u = s.Store.SignURLNodeUser("", key, job.UserID, ttl)
+	} else {
+		u = s.Store.SignURLNode(node, key, ttl)
+	}
+	return u + manifest.StreamQuery(job.InfoHash, f.Enc)
+}
+
+func (s *Server) signStreams(job *jobs.Job, r *http.Request) []jobs.Stream {
+	byos, node := s.resolveByosNode(r.Context(), job)
 	out := make([]jobs.Stream, len(job.Files))
 	for i, f := range job.Files {
-		key := manifest.ResolveKey(job.InfoHash, i, f.Key, f.Name)
-		var u string
-		if byos {
-			u = s.Store.SignURLNodeUser(job.Node, key, job.UserID, 24*time.Hour) + "&byos=1"
-			u += "&bk=" + url.QueryEscape(manifest.Key(job.InfoHash, i, f.Name))
-		} else if _, _, _, ok := cairn.ParseStreamPath(key); ok {
-			u = s.Store.SignURLNodeUser("", key, job.UserID, 24*time.Hour)
-		} else {
-			u = s.Store.SignURLNode(node, key, 24*time.Hour)
-		}
-		u += manifest.StreamQuery(job.InfoHash, f.Enc)
-		out[i] = jobs.Stream{FileName: f.Name, Size: f.Size, SignedURL: georoute.URL(r, u)}
+		out[i] = jobs.Stream{FileName: f.Name, Size: f.Size, SignedURL: georoute.URL(r, s.fileURL(job, i, f, byos, node, streamLinkTTL))}
 	}
 	return out
+}
+
+// signDownload mints a single-file direct-download link. It outlives a stream
+// link so a slow download can't expire mid-transfer, and carries a dt token the
+// stream node uses to keep it alive while active and retire it after idle.
+func (s *Server) signDownload(job *jobs.Job, i int, token string, r *http.Request) string {
+	byos, node := s.resolveByosNode(r.Context(), job)
+	return georoute.URL(r, s.fileURL(job, i, job.Files[i], byos, node, downloadLinkTTL)+"&dl=1&dt="+token)
+}
+
+func randToken() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
 
 func (s *Server) warmCachedNode(ctx context.Context, hash string) (string, bool) {

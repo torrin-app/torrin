@@ -32,6 +32,8 @@ ALTER TABLE jobs ADD COLUMN IF NOT EXISTS episode INT NOT NULL DEFAULT 0;
 -- this column existed. New writes always provide an explicit value.
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS budget_gated BOOLEAN NOT NULL DEFAULT true;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS input_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS recover_attempts INT NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS fail_code TEXT NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS idx_jobs_info_hash ON jobs(info_hash);
 CREATE INDEX IF NOT EXISTS idx_jobs_user_id ON jobs(user_id);
@@ -281,3 +283,29 @@ CREATE TABLE IF NOT EXISTS imdb_corrections (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_imdb_corrections_pending
     ON imdb_corrections(user_id, info_hash) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_imdb_corrections_status ON imdb_corrections(status, created_at);
+
+CREATE TABLE IF NOT EXISTS usenet_streamable (
+    release_key TEXT PRIMARY KEY,
+    streamable  BOOLEAN NOT NULL,
+    reason      TEXT NOT NULL DEFAULT '',
+    checked_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS download_links (
+    token      TEXT PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_download_links_created ON download_links(created_at);
+
+CREATE TABLE IF NOT EXISTS release_track_hashes (
+    info_hash    TEXT NOT NULL,
+    file_index   INT NOT NULL,
+    file_name    TEXT NOT NULL DEFAULT '',
+    bytes        BIGINT NOT NULL DEFAULT 0,
+    video_hash   TEXT NOT NULL DEFAULT '',
+    audio_hashes TEXT[] NOT NULL DEFAULT '{}',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (info_hash, file_index)
+);
+CREATE INDEX IF NOT EXISTS idx_release_track_hashes_video ON release_track_hashes(video_hash);

@@ -124,6 +124,9 @@ func (b *fakeBlobs) AddBlobRef(_ context.Context, infoHash string, idx int, ck s
 	b.refs[fmt.Sprintf("%s/%d", infoHash, idx)] = ck
 	return nil
 }
+func (b *fakeBlobs) AddTrackHash(_ context.Context, _ string, _ int, _ string, _ int64, _ string, _ []string) error {
+	return nil
+}
 
 func newPub(repo jobs.Repository, store Store) *Publisher {
 	return New(repo, store, "", newFakeBlobs(), nil, nil)

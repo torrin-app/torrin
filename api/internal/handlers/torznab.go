@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/torrin-app/torrin/shared/comet"
+	"github.com/torrin-app/torrin/shared/jobs"
 	"github.com/torrin-app/torrin/shared/magnet"
 	"github.com/torrin-app/torrin/shared/plans"
 )
@@ -52,6 +53,14 @@ func (s *Server) torznabSearch(w http.ResponseWriter, r *http.Request) {
 		limit = torznabMaxPage
 	}
 	typ := torznabType(q.Get("t"), season)
+	// A query with no imdbid and no q is the RSS feed check *arr clients run when
+	// adding the indexer. The Torznab spec expects recent releases here, and an
+	// empty response fails the test so the indexer can't be saved. Return the
+	// user's recent cached torrents instead.
+	if normalizeIMDB(q.Get("imdbid")) == "" && strings.TrimSpace(q.Get("q")) == "" {
+		writeTorznabFeed(w, s.recentTorznabItems(r.Context(), user.ID, limit), typ)
+		return
+	}
 	results, err := s.Comet.Search(r.Context(), comet.Params{
 		Type: typ, IMDB: normalizeIMDB(q.Get("imdbid")), Query: q.Get("q"),
 		Season: season, Episode: episode, Limit: limit,
@@ -61,6 +70,34 @@ func (s *Server) torznabSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeTorznabFeed(w, dedupeTorrents(s.markCached(r.Context(), results)), typ)
+}
+
+func (s *Server) recentTorznabItems(ctx context.Context, userID string, limit int) []comet.Result {
+	if s.JobsPG == nil {
+		return nil
+	}
+	list, err := jobs.ListAll(ctx, s.JobsPG, userID)
+	if err != nil {
+		return nil
+	}
+	return torznabItemsFromJobs(list, limit)
+}
+
+func torznabItemsFromJobs(list []*jobs.Job, limit int) []comet.Result {
+	out := make([]comet.Result, 0, limit)
+	for _, j := range list {
+		if j.Source != jobs.SourceTorrent || j.InfoHash == "" {
+			continue
+		}
+		out = append(out, comet.Result{
+			Title: j.Name, Size: j.FileSize, InfoHash: j.InfoHash,
+			Cached: true, PubDate: j.CreatedAt,
+		})
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
 }
 
 func (s *Server) markCached(ctx context.Context, in []comet.Result) []comet.Result {
@@ -146,6 +183,9 @@ func writeTorznabFeed(w http.ResponseWriter, results []comet.Result, typ string)
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
 	b.WriteString(`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:torznab="http://torznab.com/schemas/2015/feed">` + "\n<channel>\n<title>Torrin</title>\n")
+	// Torznab clients read this for the result count; without it they report
+	// "0 results" even though the items below are present and usable.
+	b.WriteString(`<torznab:response offset="0" total="` + strconv.Itoa(len(results)) + `"/>` + "\n")
 	for _, res := range results {
 		mag := magnet.Build(res.InfoHash, res.Title)
 		size := strconv.FormatInt(res.Size, 10)
@@ -157,12 +197,16 @@ func writeTorznabFeed(w http.ResponseWriter, results []comet.Result, typ string)
 		if res.Cached {
 			title += " [CACHED]"
 		}
+		pub := res.PubDate
+		if pub.IsZero() {
+			pub = time.Now()
+		}
 		b.WriteString("<item>\n")
 		b.WriteString("<title>" + esc(title) + "</title>\n")
 		b.WriteString(`<guid isPermaLink="false">` + esc(res.InfoHash) + "</guid>\n")
-		if !res.PubDate.IsZero() {
-			b.WriteString("<pubDate>" + res.PubDate.Format(time.RFC1123Z) + "</pubDate>\n")
-		}
+		// *arr clients reject the whole feed if any item lacks a pubDate, so one is
+		// always emitted (falling back to now when the source has no date).
+		b.WriteString("<pubDate>" + pub.Format(time.RFC1123Z) + "</pubDate>\n")
 		b.WriteString(`<enclosure url="` + esc(mag) + `" length="` + size + `" type="application/x-bittorrent"/>` + "\n")
 		b.WriteString(torznabAttr("category", cat))
 		b.WriteString(torznabAttr("size", size))

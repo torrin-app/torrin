@@ -14,7 +14,7 @@ import (
 func Fail(ctx context.Context, repo jobs.Repository, b *bus.Bus, job *jobs.Job, err error) {
 	msg := failure.Message(err)
 	slog.Warn("job failed", "job", job.ID, "source", job.Source, "err", err)
-	job.Status, job.Error = jobs.StatusFailed, msg
+	job.Status, job.Error, job.FailCode = jobs.StatusFailed, msg, failure.CodeOf(err)
 	repo.Update(ctx, job)
 	FailActiveSiblings(ctx, repo, job, msg)
 	b.Publish(events.JobFailed, events.Failed{JobID: job.ID, Reason: msg})

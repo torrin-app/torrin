@@ -57,6 +57,7 @@ func Download(ctx context.Context, pools []nntpPool.ConnectionPool, n *nzb.NZB, 
 	if conns < 1 {
 		conns = 10
 	}
+	ramp := newRampGate(conns)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return nil, 0, err
 	}
@@ -78,7 +79,7 @@ func Download(ctx context.Context, pools []nntpPool.ConnectionPool, n *nzb.NZB, 
 		if err != nil {
 			return nil, 0, err
 		}
-		missing, err := downloadFile(ctx, pools, file, group, f, &done, total, conns, onProgress)
+		missing, err := downloadFile(ctx, pools, file, group, f, &done, total, conns, ramp, onProgress)
 		f.Sync()
 		f.Close()
 		if err != nil {
@@ -112,11 +113,14 @@ const retryRounds = 2
 
 var retryBackoff = 5 * time.Second
 
-func downloadFile(ctx context.Context, pools []nntpPool.ConnectionPool, file nzb.File, group string, f *os.File, done *int64, total int64, conns int, onProgress func(done, total int64)) (int64, error) {
+func downloadFile(ctx context.Context, pools []nntpPool.ConnectionPool, file nzb.File, group string, f *os.File, done *int64, total int64, conns int, ramp *rampGate, onProgress func(done, total int64)) (int64, error) {
+	if usenetPinned {
+		return pinnedFetch(ctx, pools, file.Segments, group, f, done, total, onProgress)
+	}
 	pending := file.Segments
 	var missing int64
 	for round := 0; ; round++ {
-		failed, perm, fatal := fetchPass(ctx, pools, pending, group, f, done, total, conns, onProgress)
+		failed, perm, fatal := fetchPass(ctx, pools, pending, group, f, done, total, conns, ramp, onProgress)
 		if fatal != nil {
 			return 0, fatal
 		}
@@ -145,7 +149,7 @@ func downloadFile(ctx context.Context, pools []nntpPool.ConnectionPool, file nzb
 	return missing, nil
 }
 
-func fetchPass(ctx context.Context, pools []nntpPool.ConnectionPool, segs []nzb.Segment, group string, f *os.File, done *int64, total int64, conns int, onProgress func(done, total int64)) ([]nzb.Segment, int64, error) {
+func fetchPass(ctx context.Context, pools []nntpPool.ConnectionPool, segs []nzb.Segment, group string, f *os.File, done *int64, total int64, conns int, ramp *rampGate, onProgress func(done, total int64)) ([]nzb.Segment, int64, error) {
 	sem := make(chan struct{}, conns)
 	var wg sync.WaitGroup
 	var fatal error
@@ -163,6 +167,7 @@ func fetchPass(ctx context.Context, pools []nntpPool.ConnectionPool, segs []nzb.
 	for _, seg := range segs {
 		wg.Add(1)
 		sem <- struct{}{}
+		ramp.wait(ctx)
 		go func(seg nzb.Segment) {
 			defer wg.Done()
 			defer func() { <-sem }()
@@ -217,24 +222,6 @@ const segAttempts = 3
 
 var fetchOne = fetchFromPool
 
-func fetchSegment(ctx context.Context, pools []nntpPool.ConnectionPool, msgID, group string) ([]byte, error) {
-	var lastErr error
-	for _, pool := range pools {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		data, err := fetchOne(ctx, pool, msgID, group)
-		if err == nil {
-			return data, nil
-		}
-		lastErr = err
-	}
-	if lastErr == nil {
-		lastErr = failure.Interrupted
-	}
-	return nil, lastErr
-}
-
 func fetchFromPool(ctx context.Context, pool nntpPool.ConnectionPool, msgID, group string) ([]byte, error) {
 	var lastErr error
 	for attempt := 0; attempt < segAttempts; attempt++ {
@@ -247,6 +234,7 @@ func fetchFromPool(ctx context.Context, pool nntpPool.ConnectionPool, msgID, gro
 			continue
 		}
 		if group != "" {
+			conn.SetReadDeadline(time.Now().Add(opDeadline))
 			if _, _, _, err := conn.Group(group); err != nil {
 				conn.Close()
 				pool.Put(conn)
@@ -256,7 +244,8 @@ func fetchFromPool(ctx context.Context, pool nntpPool.ConnectionPool, msgID, gro
 		}
 		data, err := readBody(ctx, conn, msgID)
 		if ctx.Err() != nil {
-			pool.Put(conn) // readBody already closed the conn on cancel
+			conn.Close() // readBody stops between chunks, so the conn may be mid-response
+			pool.Put(conn)
 			return nil, ctx.Err()
 		}
 		if err != nil {
@@ -312,6 +301,22 @@ func isArticleMissing(err error) bool {
 	s := strings.ToLower(err.Error())
 	return strings.Contains(s, "no such article") || strings.Contains(s, "article not found") ||
 		strings.Contains(s, "430 ") || strings.Contains(s, "423 ")
+}
+
+// isIdleClosed reports a connection the provider silently dropped while idle (or
+// a keepalive-less relay in front of it). This is not a provider fault: the fix
+// is to retry the segment on a fresh connection, never to bench the provider --
+// counting these toward the breaker is what lets a burst of idle-drops wedge the
+// whole pool by skipping the very provider needed to refill.
+func isIdleClosed(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "eof") || strings.Contains(s, "reset by peer") ||
+		strings.Contains(s, "broken pipe") || strings.Contains(s, "use of closed") ||
+		strings.Contains(s, "closing connection") || strings.Contains(s, "connection closed") ||
+		strings.Contains(s, "400 ")
 }
 
 func FileName(f nzb.File) string {

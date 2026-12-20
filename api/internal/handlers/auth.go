@@ -92,9 +92,13 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		"recurrence": user.Recurrence,
 		"seed_used":  s.seedUsage(r.Context(), user), "seed_cap": seedCap(plan, user),
 		"seed_packs": user.SeedSlotPacks, "seed_max_packs": 2,
-		"seeding_allowed":  s.seedingAllowed(user),
-		"totp_enabled":     user.TOTPEnabled,
-		"usenet_streaming": user.UsenetStreaming,
+		"seeding_allowed":           s.seedingAllowed(user),
+		"totp_enabled":              user.TOTPEnabled,
+		"usenet_streaming":          user.UsenetStreaming,
+		"usenet_streaming_disabled": plans.UsenetStreamDisabled,
+		"usenet_disabled":           plans.UsenetBlocked(user.ID),
+		"cairn_disabled":            plans.CairnDisabled,
+		"arr_on_demand":             user.ArrOnDemand,
 	})
 }
 

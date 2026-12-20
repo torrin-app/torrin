@@ -79,11 +79,11 @@ func (p *Postgres) Update(ctx context.Context, j *Job) error {
 		UPDATE jobs SET user_id=$2, info_hash=$3, name=$4, magnet=$5, source=$6,
 			status=$7, error=$8, files=$9, selected_idxs=$10, imdb_id=$11,
 			title_norm=$12, season=$13, episode=$14, file_size=$15, max_bytes=$16, priority=$17, node=$18, updated_at=$19, seed=$20,
-			budget_gated=$21, input_key=$22
+			budget_gated=$21, input_key=$22, recover_attempts=$23, fail_code=$24
 		WHERE id=$1`,
 		j.ID, j.UserID, j.InfoHash, j.Name, j.Magnet, string(j.Source), string(j.Status),
 		j.Error, files, idxs, j.IMDBID, titleNormFromName(j.Name), j.Season, j.Episode, j.FileSize, j.MaxBytes, j.Priority, j.Node, j.UpdatedAt, j.Seed,
-		j.BudgetGated, j.InputKey)
+		j.BudgetGated, j.InputKey, j.RecoverAttempts, j.FailCode)
 	if err != nil {
 		return err
 	}
@@ -95,7 +95,7 @@ func (p *Postgres) Update(ctx context.Context, j *Job) error {
 
 const cols = `id, user_id, info_hash, name, magnet, source, status, error,
 	files, selected_idxs, imdb_id, season, episode, file_size, max_bytes, priority,
-	created_at, updated_at, progress, dl_speed, node, seed, budget_gated, input_key`
+	created_at, updated_at, progress, dl_speed, node, seed, budget_gated, input_key, recover_attempts, fail_code`
 
 func (p *Postgres) Requeue(ctx context.Context, id string) error {
 	ct, err := p.pool.Exec(ctx,
@@ -110,7 +110,7 @@ func (p *Postgres) Requeue(ctx context.Context, id string) error {
 }
 
 func (p *Postgres) SetProgress(ctx context.Context, id string, pct float64, speed int64) error {
-	_, err := p.pool.Exec(ctx, `UPDATE jobs SET progress=$2, dl_speed=$3 WHERE id=$1`, id, pct, speed)
+	_, err := p.pool.Exec(ctx, `UPDATE jobs SET progress=$2, dl_speed=$3, recover_attempts=0 WHERE id=$1`, id, pct, speed)
 	return err
 }
 
@@ -257,6 +257,18 @@ func (p *Postgres) DownloadingCount(ctx context.Context, userID string) (int, er
 	return n, err
 }
 
+// DailyUsenetWastedBytes is today's usenet grabs that failed or were evicted --
+// the "grabbed but never consumed" waste that triggers the stricter cap.
+func (p *Postgres) DailyUsenetWastedBytes(ctx context.Context, userID string) (int64, error) {
+	var b int64
+	err := p.pool.QueryRow(ctx,
+		`SELECT COALESCE(SUM(file_size),0) FROM jobs
+		 WHERE user_id=$1 AND source='usenet' AND status IN ('failed','evicted')
+		 AND created_at >= date_trunc('day', now() at time zone 'utc')`,
+		userID).Scan(&b)
+	return b, err
+}
+
 func (p *Postgres) BudgetUsed(ctx context.Context) (int64, error) {
 	var total int64
 	err := p.pool.QueryRow(ctx,
@@ -300,7 +312,7 @@ func scan(s scanner) (*Job, error) {
 	var files, idxs []byte
 	err := s.Scan(&j.ID, &j.UserID, &j.InfoHash, &j.Name, &j.Magnet, &source, &status,
 		&j.Error, &files, &idxs, &j.IMDBID, &j.Season, &j.Episode, &j.FileSize, &j.MaxBytes, &j.Priority,
-		&j.CreatedAt, &j.UpdatedAt, &j.Progress, &j.Speed, &j.Node, &j.Seed, &j.BudgetGated, &j.InputKey)
+		&j.CreatedAt, &j.UpdatedAt, &j.Progress, &j.Speed, &j.Node, &j.Seed, &j.BudgetGated, &j.InputKey, &j.RecoverAttempts, &j.FailCode)
 	if err != nil {
 		return nil, err
 	}

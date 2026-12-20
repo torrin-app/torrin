@@ -3,6 +3,7 @@ package arr
 import (
 	"context"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -118,7 +119,20 @@ func (h *Handler) sabReadNzb(w http.ResponseWriter, r *http.Request, mode string
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxNzbBytes))
-	return data, "", true
+	// Prowlarr/SABnzbd clients expect the job named from the fetched NZB's
+	// Content-Disposition, not left blank (which falls back to "usenet download").
+	return data, strings.TrimSuffix(dispositionName(resp.Header.Get("Content-Disposition")), ".nzb"), true
+}
+
+func dispositionName(cd string) string {
+	if cd == "" {
+		return ""
+	}
+	_, params, err := mime.ParseMediaType(cd)
+	if err != nil {
+		return ""
+	}
+	return params["filename"]
 }
 
 func (h *Handler) sabQueue(w http.ResponseWriter, r *http.Request, user *auth.User) {
@@ -156,7 +170,7 @@ func (h *Handler) sabHistory(w http.ResponseWriter, r *http.Request, user *auth.
 		if j.Source != jobs.SourceUsenet {
 			continue
 		}
-		if j.Status == jobs.StatusComplete || j.Status == jobs.StatusFailed {
+		if j.Status == jobs.StatusComplete || j.Status == jobs.StatusFailed || j.Status == jobs.StatusRegistered {
 			slots = append(slots, sabHistorySlot(j, labels[j.InfoHash], h.SavePath, folderFor(fm, j)))
 		}
 	}

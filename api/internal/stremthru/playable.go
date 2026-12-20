@@ -9,6 +9,7 @@ import (
 	"github.com/torrin-app/torrin/shared/jobs"
 	"github.com/torrin-app/torrin/shared/manifest"
 	"github.com/torrin-app/torrin/shared/usenet/nzb"
+	"github.com/torrin-app/torrin/shared/video"
 )
 
 type playableJobFiles struct {
@@ -81,6 +82,13 @@ func isWarmNodeJob(infoHash string, job *jobs.Job) bool {
 	return true
 }
 
+func (h *Handler) jobRows(ctx context.Context, infoHash string) ([]*jobs.Job, error) {
+	if h.Jobs == nil {
+		return nil, nil
+	}
+	return h.Jobs.ListByInfoHash(ctx, infoHash)
+}
+
 func (h *Handler) cairnJobFiles(ctx context.Context, infoHash string) (playableJobFiles, bool) {
 	if !h.CairnDirect || h.Cairns == nil || h.CairnStore == nil {
 		return playableJobFiles{}, false
@@ -103,6 +111,23 @@ func (h *Handler) cairnJobFiles(ctx context.Context, infoHash string) (playableJ
 		return playableJobFiles{}, false
 	}
 	enc := h.CairnCipher != nil
+	if name == "" {
+		name = parsed.Name()
+	}
+	// Cairns store obfuscated usenet post names (hash-like, no extension); the
+	// original job keeps the real release names. Map them back by size so the file
+	// reads as a video downstream (Comet, players, subtitles).
+	realBySize := map[int64]string{}
+	if rows, lerr := h.jobRows(ctx, infoHash); lerr == nil {
+		for _, j := range rows {
+			for _, jf := range j.Files {
+				if video.IsVideo(jf.Name) {
+					realBySize[jf.Size] = jf.Name
+				}
+			}
+		}
+	}
+	single := len(parsed.Files) == 1
 	files := make([]jobs.File, len(parsed.Files))
 	var total int64
 	for i, file := range parsed.Files {
@@ -125,10 +150,11 @@ func (h *Handler) cairnJobFiles(ctx context.Context, infoHash string) (playableJ
 			return playableJobFiles{}, false
 		}
 		total += size
-		files[i] = jobs.File{Index: i, Name: fileName, Size: size, Key: cairn.StreamPath(infoHash, i, fileName), Enc: enc}
-	}
-	if name == "" {
-		name = parsed.Name()
+		// Display name is the real release name (so it reads as a video downstream),
+		// but the stream path keeps the original safe basename -- the real name has
+		// spaces/parens that break the signed URL, and the stream resolves by index.
+		display := video.ResolveName(fileName, size, realBySize, single, name)
+		files[i] = jobs.File{Index: i, Name: display, Size: size, Key: cairn.StreamPath(infoHash, i, fileName), Enc: enc}
 	}
 	return playableJobFiles{name: name, size: total, files: files}, true
 }

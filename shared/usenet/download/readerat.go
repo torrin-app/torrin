@@ -53,8 +53,14 @@ type FileReaderAt struct {
 	lastHole int
 	curRun   int
 
-	sem chan struct{}
+	repairer SliceRepairer
+	sem      chan struct{}
 }
+
+// SetRepairer attaches a par2 repairer; on a missing article the reader serves a
+// reconstructed patch when one exists and otherwise triggers a background
+// repair before void-filling. Nil (the default) keeps the plain void-fill path.
+func (r *FileReaderAt) SetRepairer(rep SliceRepairer) { r.repairer = rep }
 
 func NewFileReaderAt(ctx context.Context, pools []nntpPool.ConnectionPool, file nzb.File, group string) *FileReaderAt {
 	return newReaderAt(ctx, file, func(c context.Context, s nzb.Segment) (*decoder.YencResult, error) {
@@ -144,6 +150,16 @@ func (r *FileReaderAt) holeChunk(i int) (*segChunk, error) {
 			return nil, err
 		}
 		begin = prev.end
+	}
+	if r.repairer != nil {
+		if patch, ok := r.repairer.Patch(r.ctx, i); ok && int64(len(patch)) == size {
+			c := &segChunk{begin: begin, end: begin + size, data: patch}
+			r.mu.Lock()
+			r.store(i, c)
+			r.mu.Unlock()
+			return c, nil
+		}
+		r.repairer.EnsureAsync()
 	}
 	if i == r.lastHole+1 {
 		r.curRun++

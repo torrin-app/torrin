@@ -8,10 +8,28 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 BTN = ".content-protector-form-submit"
-REVEAL_TIMEOUT = 120
-REVEAL_ATTEMPTS = 3
+REVEAL_TIMEOUT = 75
+REVEAL_ATTEMPTS = 2
 HOSTS = ("rapidgator", "nitroflare", "ddownload", "fikper")
-_lock = threading.Lock()
+# Separate locks so a slow/failing grab reveal (Turnstile) can't block search
+# fetches behind it. One bad release must not take the whole solver offline.
+_fetch_lock = threading.Lock()
+_reveal_lock = threading.Lock()
+
+
+def _patch_xvfb():
+    # Camoufox's virtual display defaults to a 1x1 screen, which Cloudflare reads
+    # as a bot signal and silently fails the Turnstile before it even renders.
+    # Give it real desktop dimensions so the passive fingerprint looks legitimate.
+    try:
+        from camoufox.virtdisplay import VirtualDisplay
+
+        VirtualDisplay.xvfb_args = tuple(
+            a.replace("1x1x24", "1920x1080x24") if "1x1x24" in a else a
+            for a in VirtualDisplay.xvfb_args
+        )
+    except Exception:
+        pass
 
 
 def _proxy():
@@ -31,6 +49,7 @@ def _proxy():
 def _reveal(url):
     from camoufox.sync_api import Camoufox
 
+    _patch_xvfb()
     opts = {"headless": "virtual", "humanize": True}
     if proxy := _proxy():
         opts["proxy"] = proxy
@@ -95,6 +114,8 @@ def reveal(url):
 def _fetch_raw(url):
     from camoufox.sync_api import Camoufox
     from urllib.parse import urlparse
+
+    _patch_xvfb()
 
     u = urlparse(url)
     origin = "%s://%s/" % (u.scheme, u.netloc)
@@ -170,19 +191,30 @@ def _fetch_worker():
 
 
 class Handler(BaseHTTPRequestHandler):
+    # Bound how long a request socket may block so a dead client can't pin a
+    # handler thread (and leak its socket as CLOSE_WAIT) forever.
+    timeout = REVEAL_TIMEOUT * REVEAL_ATTEMPTS + 30
+
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
         try:
             url = json.loads(self.rfile.read(n) or b"{}").get("url", "")
             if not url:
                 return self._json(400, {"error": "url required"})
-            if self.path.rstrip("/") == "/fetch":
-                with _lock:
-                    body = fetch_url(url)
-                return self._json(200, {"body": body})
-            with _lock:
-                html = reveal(url)
-            self._json(200, {"html": html})
+            fetch = self.path.rstrip("/") == "/fetch"
+            lock = _fetch_lock if fetch else _reveal_lock
+            # Reveals are serialized; a browser can hold the lock for minutes. Fail
+            # fast instead of queueing so callers back off rather than piling up
+            # threads/sockets until the server runs out of file descriptors.
+            if not lock.acquire(blocking=False):
+                return self._json(503, {"error": "solver busy"})
+            try:
+                if fetch:
+                    self._json(200, {"body": fetch_url(url)})
+                else:
+                    self._json(200, {"html": reveal(url)})
+            finally:
+                lock.release()
         except Exception as e:
             self._json(500, {"error": str(e)})
 

@@ -53,6 +53,11 @@ func (s *Store) SetUsenetStreaming(ctx context.Context, userID string, on bool) 
 	return err
 }
 
+func (s *Store) SetArrOnDemand(ctx context.Context, userID string, on bool) error {
+	_, err := s.pool.Exec(ctx, `UPDATE users SET arr_on_demand=$2 WHERE id=$1`, userID, on)
+	return err
+}
+
 type UsenetIndexer struct {
 	URL    string `json:"url"`
 	APIKey string `json:"api_key,omitempty"`

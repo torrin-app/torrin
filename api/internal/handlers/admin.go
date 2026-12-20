@@ -37,6 +37,7 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/admin/audit/{id}", a(http.HandlerFunc(s.adminAudit)))
 	mux.Handle("GET /api/admin/jobs", a(http.HandlerFunc(s.adminJobs)))
 	mux.Handle("DELETE /api/admin/jobs/{id}", a(http.HandlerFunc(s.adminDeleteJob)))
+	mux.Handle("GET /api/admin/traffic", a(http.HandlerFunc(s.adminTraffic)))
 	mux.Handle("GET /api/admin/cache", a(http.HandlerFunc(s.adminCache)))
 	mux.Handle("DELETE /api/admin/cache/{hash}", a(http.HandlerFunc(s.adminEvictCache)))
 	mux.Handle("POST /api/admin/relabel/{hash}", a(http.HandlerFunc(s.adminRelabel)))

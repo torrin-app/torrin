@@ -90,11 +90,67 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request, user *auth.Use
 
 func (h *Handler) listTorrents(w http.ResponseWriter, r *http.Request, user *auth.User) {
 	userJobs, _ := jobs.ListAll(r.Context(), h.Jobs, user.ID)
-	torrents := []map[string]any{}
-	for _, j := range userJobs {
-		torrents = append(torrents, jobToRDTorrent(j, h.Store))
+	w.Header().Set("X-Total-Count", strconv.Itoa(len(userJobs)))
+	q := r.URL.Query()
+	start, end := 0, len(userJobs)
+	// Real-Debrid pages /torrents with offset/page/limit, and clients that mirror
+	// a whole library (zurg, etc.) walk it that way. Honor those params when
+	// present; with none, return everything as before so existing callers that
+	// relied on the unpaged response don't regress.
+	if q.Has("limit") || q.Has("page") || q.Has("offset") {
+		start, end = rdPageRange(q, len(userJobs))
+	}
+	cairned := map[string]bool{}
+	if items, err := h.Users.ListUserCairns(r.Context(), user.ID); err == nil {
+		for _, it := range items {
+			cairned[strings.ToLower(it.InfoHash)] = true
+		}
+	}
+	torrents := make([]map[string]any, 0, end-start)
+	for _, j := range userJobs[start:end] {
+		t := jobToRDTorrent(j, h.Store)
+		if cairned[strings.ToLower(j.InfoHash)] {
+			if s, _ := t["status"].(string); s != "downloaded" && s != "downloading" && s != "uploading" {
+				t["status"], t["progress"] = "downloaded", float64(100)
+			}
+		}
+		torrents = append(torrents, t)
 	}
 	writeJSON(w, 200, torrents)
+}
+
+func rdPageRange(q url.Values, total int) (int, int) {
+	limit := atoiDefault(q.Get("limit"), 100)
+	if limit < 1 {
+		limit = 100
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	start := 0
+	if off := q.Get("offset"); off != "" {
+		start = atoiDefault(off, 0)
+	} else if page := atoiDefault(q.Get("page"), 1); page > 1 {
+		start = (page - 1) * limit
+	}
+	if start < 0 {
+		start = 0
+	}
+	if start > total {
+		start = total
+	}
+	end := start + limit
+	if end > total {
+		end = total
+	}
+	return start, end
+}
+
+func atoiDefault(s string, def int) int {
+	if n, err := strconv.Atoi(s); err == nil {
+		return n
+	}
+	return def
 }
 
 func (h *Handler) addMagnet(w http.ResponseWriter, r *http.Request, user *auth.User) {

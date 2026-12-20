@@ -68,6 +68,7 @@ type planUpdater interface {
 type planStore interface {
 	WalletBuyPlan(ctx context.Context, userID string, cents int64, reason, ref, planID, subID, license, recurrence string, expiresAt time.Time) (ok, applied bool, err error)
 	CreditReferral(ctx context.Context, userID string)
+	CreditReferralPoints(ctx context.Context, refereeID, planID, method, chargeRef string)
 }
 
 func planExpiry(user *auth.User, period string, days int) time.Time {
@@ -85,7 +86,7 @@ func grantPlan(ctx context.Context, users planUpdater, user *auth.User, planID, 
 	return expiresAt, users.UpdatePlan(ctx, user.ID, planID, subID, license, period, expiresAt)
 }
 
-func applyCryptoPlan(ctx context.Context, users *auth.Store, user *auth.User, email, eventID, planID, period, via string, days int) {
+func applyCryptoPlan(ctx context.Context, users *auth.Store, user *auth.User, email, eventID, planID, period, via string, days int, chargeRef string) {
 	expiresAt, err := grantPlan(ctx, users, user, planID, period, "", eventID, days)
 	if err != nil {
 		slog.Error(via+" update plan", "err", err)
@@ -95,6 +96,7 @@ func applyCryptoPlan(ctx context.Context, users *auth.Store, user *auth.User, em
 	users.RecordProcessedSale(ctx, eventID, user.ID, cents, "USD")
 	if period == "monthly" || period == "yearly" {
 		users.CreditReferral(ctx, user.ID)
+		users.CreditReferralPoints(ctx, user.ID, planID, via, chargeRef)
 	}
 	slog.Info("plan activated via "+via, "email", email, "plan", planID, "period", period, "expires", expiresAt.Format("2006-01-02"))
 }
@@ -135,6 +137,7 @@ func BuyPlanFromWallet(ctx context.Context, users planStore, user *auth.User, pl
 	}
 	if applied && (period == "monthly" || period == "yearly") {
 		users.CreditReferral(ctx, user.ID)
+		users.CreditReferralPoints(ctx, user.ID, planID, "wallet", "")
 	}
 	slog.Info("plan bought with wallet", "user", user.ID, "plan", planID, "period", period, "cents", cents, "recurring", recurring)
 	return true, nil

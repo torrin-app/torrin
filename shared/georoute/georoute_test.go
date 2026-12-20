@@ -20,10 +20,11 @@ func TestNearestRelay(t *testing.T) {
 		lat, lng float64
 		want     string
 	}{
-		{"Chennai", 13.08, 80.27, "beam-sg.torrin.app"},
-		{"Tokyo", 35.6, 139.7, "beam-sg.torrin.app"},
+		{"Chennai", 13.08, 80.27, "beam-in.torrin.app"},
+		{"Tokyo", 35.6, 139.7, "beam-in.torrin.app"},
 		{"Berlin", 52.5, 13.4, "beam-eu.torrin.app"},
-		{"New York", 40.7, -74.0, "beam-eu.torrin.app"},
+		{"New York", 40.7, -74.0, "beam-america.torrin.app"},
+		{"Los Angeles", 34.05, -118.24, "beam-america.torrin.app"},
 		{"Lagos", 6.45, 3.4, "beam-za.torrin.app"},
 		{"Cape Town", -33.9, 18.4, "beam-za.torrin.app"},
 	}

@@ -78,12 +78,16 @@ func (s *Server) newznabGetNZB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan, _ := plans.Get(user.PlanID)
-	client := pickSource(s.resolveSources(r.Context(), user.ID, plan), q.Get("s"), "")
-	if client == nil {
+	sources := s.resolveSources(r.Context(), user.ID, plan)
+	data, notFound, upstream, err := s.downloadNZB(r.Context(), user.ID, plan.ID, sources, q.Get("s"), q.Get("id"), "", q.Get("c"))
+	if notFound {
 		newznabError(w, 300, "indexer not found")
 		return
 	}
-	data, err := client.DownloadNZB(&indexer.Result{ID: q.Get("id"), Category: q.Get("c")})
+	if upstream != "" {
+		newznabError(w, 300, "indexer: "+upstream)
+		return
+	}
 	if err != nil {
 		newznabError(w, 300, "could not fetch nzb")
 		return
@@ -121,17 +125,23 @@ func writeNewznabFeed(w http.ResponseWriter, base, apikey string, results []inde
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
 	b.WriteString(`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">` + "\n<channel>\n<title>Torrin</title>\n")
+	// Newznab clients read this for the result count; without it they report
+	// "0 results" even though the items below are present and usable.
+	b.WriteString(`<newznab:response offset="0" total="` + strconv.Itoa(len(results)) + `"/>` + "\n")
 	for _, res := range results {
 		dl := fmt.Sprintf("%s/newznab/getnzb?id=%s&s=%s&c=%s&t=%s&apikey=%s", base,
 			url.QueryEscape(res.ID), url.QueryEscape(res.Source), url.QueryEscape(res.Category), url.QueryEscape(res.Title), url.QueryEscape(apikey))
 		size := strconv.FormatInt(res.Size, 10)
+		pub := res.PubDate
+		if pub.IsZero() {
+			pub = time.Now()
+		}
 		b.WriteString("<item>\n")
 		b.WriteString("<title>" + esc(res.Title) + "</title>\n")
 		b.WriteString(`<guid isPermaLink="false">` + esc(res.ID) + "</guid>\n")
 		b.WriteString("<link>" + esc(dl) + "</link>\n")
-		if !res.PubDate.IsZero() {
-			b.WriteString("<pubDate>" + res.PubDate.Format(time.RFC1123Z) + "</pubDate>\n")
-		}
+		// *arr clients reject the whole feed if any item lacks a pubDate.
+		b.WriteString("<pubDate>" + pub.Format(time.RFC1123Z) + "</pubDate>\n")
 		b.WriteString(`<enclosure url="` + esc(dl) + `" length="` + size + `" type="application/x-nzb"/>` + "\n")
 		b.WriteString(newznabAttr("category", res.Category))
 		b.WriteString(newznabAttr("size", size))

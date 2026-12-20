@@ -17,6 +17,9 @@ type Plan struct {
 	MaxDownloadMbps    int         `json:"max_download_mbps"`
 	MaxTorrentBytes    int64       `json:"max_torrent_bytes"`
 	MonthlyIngestBytes int64       `json:"monthly_ingest_bytes"`
+	DailyUsenetBytes   int64       `json:"daily_usenet_bytes"`
+	CairnMaxBytes      int64       `json:"cairn_max_bytes"`
+	HosterMonthlyBytes int64       `json:"hoster_monthly_bytes"`
 	CachedStreams      int         `json:"cached_streams"`
 	SeedSlots          int         `json:"seed_slots"`
 	Priority           int         `json:"priority"`
@@ -70,8 +73,6 @@ var (
 		Features: []string{
 			"2 concurrent downloads",
 			"100 GB max torrent",
-			"Cairn permanent archive",
-			"Hoster link support",
 			"Private-tracker seeding",
 			"BYOK Usenet",
 			"BYOK Real-Debrid",
@@ -98,6 +99,9 @@ var (
 		MaxDownloadMbps:    1000,
 		MaxTorrentBytes:    250_000_000_000,
 		MonthlyIngestBytes: 4_000_000_000_000,
+		DailyUsenetBytes:   100_000_000_000,
+		CairnMaxBytes:      2_000_000_000_000,
+		HosterMonthlyBytes: 1_000_000_000_000,
 		CachedStreams:      -1,
 		SeedSlots:          5,
 		Priority:           2,
@@ -108,6 +112,7 @@ var (
 			"250 GB max torrent",
 			"Cairn permanent archive",
 			"Hoster link support",
+			"Torrent direct streaming",
 			"Private-tracker seeding",
 			"Usenet (included)",
 			"BYOK Real-Debrid",
@@ -135,6 +140,9 @@ var (
 		MaxDownloadMbps:    2500,
 		MaxTorrentBytes:    1_000_000_000_000,
 		MonthlyIngestBytes: 8_000_000_000_000,
+		DailyUsenetBytes:   200_000_000_000,
+		CairnMaxBytes:      5_000_000_000_000,
+		HosterMonthlyBytes: 2_000_000_000_000,
 		CachedStreams:      -1,
 		SeedSlots:          10,
 		Priority:           3,
@@ -145,6 +153,7 @@ var (
 			"1 TB max torrent",
 			"Cairn permanent archive",
 			"Hoster link support",
+			"Torrent direct streaming",
 			"Private-tracker seeding",
 			"Usenet (included)",
 			"BYOK Real-Debrid",
@@ -247,6 +256,19 @@ func Listed() map[string]Plan {
 		out[id] = p
 	}
 	return out
+}
+
+// EffectiveDailyUsenetCap is the per-day system-usenet grab limit after the
+// waste brake: a user who has already wasted more than their base cap today on
+// failed/evicted grabs (grabbing what they never consume) gets it halved.
+func EffectiveDailyUsenetCap(base, wastedToday int64) int64 {
+	if base <= 0 {
+		return 0
+	}
+	if wastedToday > base {
+		return base / 2
+	}
+	return base
 }
 
 func CanBYOK(planID string) bool {

@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -12,6 +14,33 @@ import (
 )
 
 const maxDownloadAttempts = 6
+
+// DownloadClient is the HTTP client runners use to fetch unlocked files. It pins
+// IPv4 because RealDebrid download links are tied to the account's (IPv4) IP and
+// reject IPv6; harmless for other hosts. No overall timeout (streams big files).
+func DownloadClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	d := &net.Dialer{Timeout: 30 * time.Second}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return d.DialContext(ctx, "tcp4", addr)
+	}
+	return &http.Client{Transport: tr}
+}
+
+// ADDownloadClient is DownloadClient routed through AD_PROXY_URL when set.
+// AllDebrid locks a download link to the IP that unlocked it (and blocks server
+// IPs), so AD files must be fetched through the same proxy the unlock used.
+func ADDownloadClient() *http.Client {
+	c := DownloadClient()
+	if p := os.Getenv("AD_PROXY_URL"); p != "" {
+		if u, err := url.Parse(p); err == nil {
+			if tr, ok := c.Transport.(*http.Transport); ok {
+				tr.Proxy = http.ProxyURL(u)
+			}
+		}
+	}
+	return c
+}
 
 var backoff = Backoff
 

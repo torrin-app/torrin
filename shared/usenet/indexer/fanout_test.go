@@ -9,19 +9,19 @@ import (
 )
 
 func TestFanOutMergesAndTags(t *testing.T) {
-	sources := []Source{{ID: "a"}, {ID: "b"}}
+	sources := []Source{{ID: "a", Label: "AltHub"}, {ID: "b", Label: "Torrin"}}
 	got := FanOut(context.Background(), sources, time.Second, func(c *Client) ([]Result, error) {
 		return []Result{{Title: "x"}}, nil
 	})
 	if len(got) != 2 {
 		t.Fatalf("want 2 merged results, got %d", len(got))
 	}
-	seen := map[string]bool{}
+	seen := map[string]string{}
 	for _, r := range got {
-		seen[r.Source] = true
+		seen[r.Source] = r.Indexer
 	}
-	if !seen["a"] || !seen["b"] {
-		t.Fatalf("results not tagged by source: %+v", got)
+	if seen["a"] != "AltHub" || seen["b"] != "Torrin" {
+		t.Fatalf("results not tagged by source id + indexer label: %+v", got)
 	}
 }
 

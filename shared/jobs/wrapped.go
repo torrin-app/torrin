@@ -146,6 +146,12 @@ func (p *Postgres) CurrentMetrics(ctx context.Context, totalUsers int) MetricsSn
 	p.pool.QueryRow(ctx, `SELECT COUNT(*) FROM jobs WHERE status='complete'`).Scan(&m.CachedCount)
 	p.pool.QueryRow(ctx, `SELECT COALESCE(SUM(mx),0) FROM (SELECT MAX(file_size) mx FROM jobs WHERE status='complete' GROUP BY info_hash) t`).Scan(&m.CachedSize)
 	p.pool.QueryRow(ctx, `SELECT COALESCE(SUM(access_count),0) FROM jobs`).Scan(&m.TotalViews)
+	var cc int
+	var cs int64
+	p.pool.QueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(size),0) FROM cairn_archives c
+		WHERE NOT EXISTS (SELECT 1 FROM jobs j WHERE j.info_hash=c.info_hash AND j.status='complete')`).Scan(&cc, &cs)
+	m.CachedCount += cc
+	m.CachedSize += cs
 	return m
 }
 

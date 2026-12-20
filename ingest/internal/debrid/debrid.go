@@ -14,6 +14,7 @@ import (
 	"github.com/torrin-app/torrin/shared/failure"
 	"github.com/torrin-app/torrin/shared/jobs"
 	"github.com/torrin-app/torrin/shared/providers"
+	"github.com/torrin-app/torrin/shared/release"
 )
 
 type terminalErr struct{ error }
@@ -55,7 +56,7 @@ func NewRunner(providersFor ProvidersFor, pub Publisher, repo jobStore, scratch 
 	if conns < 1 {
 		conns = 1
 	}
-	return &Runner{providersFor: providersFor, pub: pub, repo: repo, scratch: scratch, ban: ban, conns: conns, http: &http.Client{}, usage: usage}
+	return &Runner{providersFor: providersFor, pub: pub, repo: repo, scratch: scratch, ban: ban, conns: conns, http: providers.DownloadClient(), usage: usage}
 }
 
 func (r *Runner) Run(ctx context.Context, job *jobs.Job) (bool, error) {
@@ -104,31 +105,52 @@ func (r *Runner) Run(ctx context.Context, job *jobs.Job) (bool, error) {
 
 func (r *Runner) attempt(ctx context.Context, job *jobs.Job, dir string, prov providers.Provider, res *providers.Result) ([]publish.File, error) {
 	defer prov.Release(context.WithoutCancel(ctx), res.Handle)
-	slog.Info("debrid cache hit", "job", job.ID, "provider", prov.Name(), "name", res.Name, "files", len(res.Files))
+	files := selectEpisodeFiles(res.Files, job.Season, job.Episode)
+	slog.Info("debrid cache hit", "job", job.ID, "provider", prov.Name(), "name", res.Name, "files", len(files), "of", len(res.Files))
 	if job.Name == "" && res.Name != "" {
 		job.Name = res.Name
 	}
 	var total int64
-	for _, f := range res.Files {
+	for _, f := range files {
 		total += f.Size
 	}
 	job.FileSize = total
 	r.repo.Update(ctx, job)
 
-	names := make([]string, len(res.Files))
-	for i, f := range res.Files {
+	names := make([]string, len(files))
+	for i, f := range files {
 		names[i] = f.Name
 	}
 	if screen.Blocked(ctx, r.ban, job, names...) {
 		return nil, terminalErr{failure.Blocked}
 	}
-	if over := overPlanLimit(res, job.MaxBytes); over > 0 {
+	if over := overPlanLimit(files, job.MaxBytes); over > 0 {
 		return nil, terminalErr{failure.Newf("too_large", "this is %dGB, over your plan limit of %dGB", over/1e9, job.MaxBytes/1e9)}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return r.download(ctx, dir, job.ID, res.Files)
+	return r.download(ctx, dir, job.ID, files)
+}
+
+// selectEpisodeFiles narrows a cached multi-file torrent to just the requested
+// episode so a single-episode grab from a season pack doesn't pull the whole
+// season. Falls back to all files when nothing matches (movies, single-file
+// releases, unparseable names).
+func selectEpisodeFiles(files []providers.Link, season, episode int) []providers.Link {
+	if episode <= 0 || len(files) <= 1 {
+		return files
+	}
+	var out []providers.Link
+	for _, f := range files {
+		if release.MatchesEpisode(f.Name, season, episode) {
+			out = append(out, f)
+		}
+	}
+	if len(out) == 0 {
+		return files
+	}
+	return out
 }
 
 func (r *Runner) recordUsage(ctx context.Context, job *jobs.Job, provName string, files []publish.File) {
@@ -205,12 +227,12 @@ func (r *Runner) download(ctx context.Context, dir, jobID string, links []provid
 	return files, nil
 }
 
-func overPlanLimit(res *providers.Result, maxBytes int64) int64 {
+func overPlanLimit(files []providers.Link, maxBytes int64) int64 {
 	if maxBytes <= 0 {
 		return 0
 	}
 	var total int64
-	for _, f := range res.Files {
+	for _, f := range files {
 		total += f.Size
 	}
 	if total > maxBytes {

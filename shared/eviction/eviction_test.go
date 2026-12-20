@@ -18,6 +18,7 @@ type fakeRepo struct {
 	blobs        []jobs.Blob
 	deletedBlobs map[string]bool
 	refs         map[string]struct{}
+	redundant    map[string]struct{}
 
 	danglingDropped int64
 	danglingCalled  bool
@@ -42,6 +43,9 @@ func (f *fakeRepo) OrphanedBlobs(_ context.Context, limit int) ([]jobs.Blob, err
 
 func (f *fakeRepo) GetEvictionCandidates(context.Context, string) ([]jobs.EvictionCandidate, error) {
 	return f.candidates, nil
+}
+func (f *fakeRepo) RedundantDupes(context.Context) (map[string]struct{}, error) {
+	return f.redundant, nil
 }
 func (f *fakeRepo) GetTotalCachedSize(context.Context, string) (int64, error) { return f.total, nil }
 func (f *fakeRepo) ListByInfoHash(_ context.Context, h string) ([]*jobs.Job, error) {
@@ -229,5 +233,43 @@ func TestGCDeletesOrphanBlobs(t *testing.T) {
 		if !store.deletedKeys["blobs/"+ck] {
 			t.Errorf("orphan %s not physically deleted (keys=%v)", ck, store.deletedKeys)
 		}
+	}
+}
+
+func TestDedupEvictsRedundantColdCopy(t *testing.T) {
+	repo := &fakeRepo{
+		evicted:   map[string]bool{},
+		redundant: map[string]struct{}{"dup_cold": {}, "dup_fresh": {}},
+		candidates: []jobs.EvictionCandidate{
+			{InfoHash: "dup_cold", AccessCount: 5, DaysSinceAccess: 4},  // redundant + past DupTTL → evict
+			{InfoHash: "dup_fresh", AccessCount: 5, DaysSinceAccess: 1}, // redundant but fresh → keep
+			{InfoHash: "keeper", AccessCount: 5, DaysSinceAccess: 4},    // not redundant → keep
+		},
+	}
+	store := &fakeStorage{deleted: map[string]bool{}}
+	pol := DefaultPolicy
+	pol.DupTTL = 3
+	New(repo, store, pol, "").RunDaily(context.Background())
+	if !repo.evicted["dup_cold"] {
+		t.Error("redundant cold copy should be evicted")
+	}
+	if repo.evicted["dup_fresh"] {
+		t.Error("redundant fresh copy should be kept")
+	}
+	if repo.evicted["keeper"] {
+		t.Error("non-redundant copy should be kept")
+	}
+}
+
+func TestDedupOffByDefault(t *testing.T) {
+	repo := &fakeRepo{
+		evicted:    map[string]bool{},
+		redundant:  map[string]struct{}{"dup_cold": {}},
+		candidates: []jobs.EvictionCandidate{{InfoHash: "dup_cold", AccessCount: 5, DaysSinceAccess: 10}},
+	}
+	store := &fakeStorage{deleted: map[string]bool{}}
+	New(repo, store, DefaultPolicy, "").RunDaily(context.Background()) // DupTTL=0
+	if repo.evicted["dup_cold"] {
+		t.Error("dedup pass must not run when DupTTL=0")
 	}
 }

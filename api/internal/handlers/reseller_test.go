@@ -1,12 +1,29 @@
 package handlers
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/torrin-app/torrin/shared/auth"
+	"github.com/torrin-app/torrin/shared/plans"
 )
+
+func TestMintCodesRejectsLifetimeWhenDisabled(t *testing.T) {
+	defer func(v bool) { plans.LifetimeEnabled = v }(plans.LifetimeEnabled)
+	plans.LifetimeEnabled = false
+	s := &Server{Deps: Deps{ResellerKey: "rk"}}
+	req := httptest.NewRequest(http.MethodPost, "/api/reseller/codes",
+		strings.NewReader(`{"plan_id":"pro","period":"lifetime","quantity":1}`))
+	req.Header.Set("X-Reseller-Key", "rk")
+	w := httptest.NewRecorder()
+	s.mintCodes(w, req)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("lifetime mint with lifetime disabled: got %d want 422", w.Code)
+	}
+}
 
 func TestRedeemExpiry(t *testing.T) {
 	fresh := &auth.User{PlanID: "free"}

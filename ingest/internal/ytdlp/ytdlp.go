@@ -134,6 +134,7 @@ func (r *Runner) download(ctx context.Context, job *jobs.Job, dir string, total 
 		"-f", r.format,
 		"--merge-output-format", "mp4",
 		"--no-warnings", "--newline", "--restrict-filenames",
+		"--trim-filenames", "150",
 		"--concurrent-fragments", "4",
 	}
 	if r.aria2 {

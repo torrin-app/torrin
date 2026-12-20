@@ -163,6 +163,19 @@ func (f fakeStatuser) Free(_ context.Context, node string) (int64, bool) {
 }
 
 func (f fakeStatuser) MinFree(_ context.Context, _ string) (int64, bool) { return 0, false }
+func (f fakeStatuser) Total(_ context.Context, _ string) (int64, bool)   { return 0, false }
+
+type fakeStatuserCap struct{ free, total map[string]int64 }
+
+func (f fakeStatuserCap) Free(_ context.Context, n string) (int64, bool) {
+	v, ok := f.free[n]
+	return v, ok
+}
+func (f fakeStatuserCap) MinFree(_ context.Context, _ string) (int64, bool) { return 0, false }
+func (f fakeStatuserCap) Total(_ context.Context, n string) (int64, bool) {
+	v, ok := f.total[n]
+	return v, ok
+}
 
 type fakeStatuserMF struct{ free, minFree map[string]int64 }
 
@@ -174,6 +187,7 @@ func (f fakeStatuserMF) MinFree(_ context.Context, n string) (int64, bool) {
 	v, ok := f.minFree[n]
 	return v, ok
 }
+func (f fakeStatuserMF) Total(_ context.Context, _ string) (int64, bool) { return 0, false }
 
 func TestTargetNodeUsesReportedMinFree(t *testing.T) {
 	ctx := context.Background()
@@ -191,6 +205,7 @@ func TestTargetNodeUsesReportedMinFree(t *testing.T) {
 func TestTargetNodeByFreeSpace(t *testing.T) {
 	ctx := context.Background()
 	defer SetStatuser(nil)
+	fixRand(t, 0) // r=0 -> first eligible node (primary first) for deterministic asserts
 	t.Setenv("CLUSTER_NODES", "box2")
 	t.Setenv("STORE_MIN_FREE_BYTES", "100")
 
@@ -224,9 +239,33 @@ func TestTargetNodeByFreeSpace(t *testing.T) {
 	}
 }
 
+func TestTargetNodeInFlightReservation(t *testing.T) {
+	ctx := context.Background()
+	defer SetStatuser(nil)
+	fixRand(t, 0)
+	t.Setenv("PRIMARY_NODE_ID", "box1")
+	t.Setenv("CLUSTER_NODES", "box3")
+	t.Setenv("STORE_MIN_FREE_BYTES", "100")
+
+	// box1 has free space but its in-flight reservation drops effective free
+	// below the floor, so the job overflows to box3.
+	SetStatuser(fakeStatuser{"box1": 10000, "box3": 5000})
+	loaded := reserveSizer{inflight: map[string]int64{"box1": 9950, "box3": 0}}
+	if got := TargetNode(ctx, loaded, "torrent", 10); got != "box3" {
+		t.Fatalf("box1 reserved below floor -> box3, got %q", got)
+	}
+
+	// both eligible -> r=0 picks the first (primary).
+	idle := reserveSizer{inflight: map[string]int64{"box1": 0, "box3": 0}}
+	if got := TargetNode(ctx, idle, "torrent", 10); got != "box1" {
+		t.Fatalf("both eligible, r=0 -> primary box1, got %q", got)
+	}
+}
+
 func TestTargetNodePrimaryNamed(t *testing.T) {
 	ctx := context.Background()
 	defer SetStatuser(nil)
+	fixRand(t, 0)
 	t.Setenv("PRIMARY_NODE_ID", "box1")
 	t.Setenv("CLUSTER_NODES", "box2")
 	t.Setenv("STORE_MIN_FREE_BYTES", "100")

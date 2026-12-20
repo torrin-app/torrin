@@ -30,6 +30,8 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUser(r)
 	plan := middleware.GetPlan(r)
 	st, _ := s.JobsPG.GetUserStats(r.Context(), user.ID)
+	cairnUsed, _ := s.Cairns.UserCairnBytes(r.Context(), user.ID)
+	hosterUsed, _ := s.Users.UserHosterBytes(r.Context(), user.ID)
 	web.WriteJSON(w, 200, map[string]any{
 		"stats": st,
 		"plan":  plan,
@@ -39,6 +41,10 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 			"active_slots":         s.Slots.ActiveSlots(r.Context(), user.ID),
 			"queued_downloads":     s.Slots.Queued(r.Context(), user.ID),
 			"max_queued_downloads": s.Slots.MaxQueued(),
+			"cairn_used":           cairnUsed,
+			"cairn_max_bytes":      plan.CairnMaxBytes,
+			"hoster_used":          hosterUsed,
+			"hoster_monthly_bytes": plan.HosterMonthlyBytes,
 		},
 	})
 }

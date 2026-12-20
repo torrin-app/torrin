@@ -68,6 +68,20 @@ func (p *Postgres) GetReusableByInfoHash(ctx context.Context, infoHash string) (
 		ORDER BY created_at DESC, id DESC LIMIT 1`, infoHash))
 }
 
+// EpisodeReuseJob returns the user's newest usable copy of an episode -- a live
+// download or a cached complete one -- so a second candidate for the same
+// episode attaches to it instead of spawning another full copy. Cached copies
+// are preferred so a candidate arriving just after the first finished (the
+// player retried faster than it downloaded) still reuses it instead of starting
+// over.
+func (p *Postgres) EpisodeReuseJob(ctx context.Context, userID, name string, season, episode int) (*Job, error) {
+	return scanOne(p.pool.QueryRow(ctx, `SELECT `+cols+` FROM jobs
+		WHERE user_id=$1 AND title_norm=$2 AND season=$3 AND episode=$4 AND seed=false
+		AND status IN ('pending','downloading','processing','publishing','complete','seeding')
+		ORDER BY (status IN ('complete','seeding')) DESC, created_at DESC, id DESC LIMIT 1`,
+		userID, titleNormFromName(name), season, episode))
+}
+
 // CreateOnce inserts a job or returns the canonical live row that won a
 // concurrent user/hash insert. created is false when an existing row won.
 func (p *Postgres) CreateOnce(ctx context.Context, j *Job) (created bool, err error) {

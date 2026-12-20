@@ -14,8 +14,32 @@ import (
 	"github.com/torrin-app/torrin/shared/manifest"
 	"github.com/torrin-app/torrin/shared/plans"
 	"github.com/torrin-app/torrin/shared/safety"
+	"github.com/torrin-app/torrin/shared/usenet/download"
 	"github.com/torrin-app/torrin/shared/usenet/nzb"
+	"github.com/torrin-app/torrin/shared/video"
 )
+
+// stubFiles reads the video file list (name + size) straight from the NZB, with
+// no article fetching, so an on-demand job can present real files to the *arr
+// before anything is downloaded.
+func stubFiles(n *nzb.NZB) []jobs.File {
+	var out []jobs.File
+	for _, f := range n.Files {
+		name := download.FileName(f)
+		if i := strings.LastIndexByte(name, '/'); i >= 0 {
+			name = name[i+1:]
+		}
+		if !video.IsVideo(name) {
+			continue
+		}
+		var size int64
+		for _, s := range f.Segments {
+			size += s.Bytes
+		}
+		out = append(out, jobs.File{Index: len(out), Name: name, Size: size})
+	}
+	return out
+}
 
 func (h *Handler) addTorrent(ctx context.Context, user *auth.User, plan plans.Plan, magnetLink, nameHint string) (string, string, int, string) {
 	infoHash := magnet.Hash(magnetLink)
@@ -146,6 +170,25 @@ func (h *Handler) addUsenet(ctx context.Context, user *auth.User, plan plans.Pla
 		return linked.ID, contentHash, 0, ""
 	}
 
+	// On-demand: register a stub the *arr can import, but download nothing until a
+	// viewer plays it. The NZB gives us the file list + sizes without fetching a
+	// single article, so no quota or slot is consumed at add time.
+	if user.ArrOnDemand && plans.CanBYOK(plan.ID) {
+		if files := stubFiles(parsed); len(files) > 0 {
+			if err := h.Store.Put(ctx, nzb.StorageKey(contentHash), bytes.NewReader(body), "application/x-nzb"); err != nil {
+				return "", "", 500, "failed to store nzb"
+			}
+			h.Users.SetJobNZB(ctx, contentHash, body)
+			job := &jobs.Job{UserID: user.ID, InfoHash: contentHash, Name: name, FileSize: size,
+				Source: jobs.SourceUsenet, Status: jobs.StatusRegistered, Files: files,
+				MaxBytes: plan.MaxTorrentBytes, Priority: plan.Priority}
+			if _, err := h.Jobs.CreateOnce(ctx, job); err != nil {
+				return "", "", 500, "could not register this download"
+			}
+			return job.ID, contentHash, 0, ""
+		}
+	}
+
 	if over, _ := h.Users.MonthlyQuotaExceeded(ctx, user.ID, plan.MonthlyIngestBytes); over {
 		return "", "", 429, "monthly download limit reached, resets on the 1st"
 	}
@@ -172,6 +215,9 @@ func (h *Handler) addUsenet(ctx context.Context, user *auth.User, plan plans.Pla
 }
 
 func (h *Handler) usenetOK(ctx context.Context, user *auth.User) bool {
+	if plans.UsenetBlocked(user.ID) {
+		return false
+	}
 	plan, _ := plans.Get(user.PlanID)
 	if plan.SystemUsenet {
 		return true

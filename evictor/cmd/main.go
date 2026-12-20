@@ -61,6 +61,7 @@ func policyFromEnv() eviction.Policy {
 	pol.PopularTTL = int(env.Int("EVICTION_POPULAR_TTL", int64(pol.PopularTTL)))
 	pol.PrewarmColdTTL = int(env.Int("EVICTION_PREWARM_TTL", int64(pol.PrewarmColdTTL)))
 	pol.BudgetGraceDays = int(env.Int("EVICTION_BUDGET_GRACE", int64(pol.BudgetGraceDays)))
+	pol.DupTTL = int(env.Int("EVICTION_DUP_TTL", int64(pol.DupTTL)))
 	return pol
 }
 

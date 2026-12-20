@@ -36,7 +36,7 @@ func TestDownloadFileRetriesTransient(t *testing.T) {
 	defer f.Close()
 	file := nzb.File{Segments: []nzb.Segment{{MessageID: "a", Bytes: 4}, {MessageID: "b", Bytes: 4}}}
 	var done int64
-	missing, err := downloadFile(context.Background(), make([]nntpPool.ConnectionPool, 1), file, "grp", f, &done, 8, 4, nil)
+	missing, err := downloadFile(context.Background(), make([]nntpPool.ConnectionPool, 1), file, "grp", f, &done, 8, 4, nil, nil)
 	if err != nil {
 		t.Fatalf("err=%v", err)
 	}
@@ -63,7 +63,7 @@ func TestDownloadFileMissingNotRetried(t *testing.T) {
 	defer f.Close()
 	file := nzb.File{Segments: []nzb.Segment{{MessageID: "a", Bytes: 4}, {MessageID: "b", Bytes: 4}}}
 	var done int64
-	missing, err := downloadFile(context.Background(), make([]nntpPool.ConnectionPool, 1), file, "grp", f, &done, 8, 4, nil)
+	missing, err := downloadFile(context.Background(), make([]nntpPool.ConnectionPool, 1), file, "grp", f, &done, 8, 4, nil, nil)
 	if err != nil {
 		t.Fatalf("err=%v", err)
 	}

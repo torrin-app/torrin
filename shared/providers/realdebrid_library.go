@@ -5,6 +5,15 @@ import (
 	"strings"
 )
 
+func rdComplete(t *rdTorrent) bool {
+	for _, f := range t.Files {
+		if isVideoFile(f.Path) && f.Selected != 1 {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *realdebrid) libraryFetch(ctx context.Context, infoHash string) (*Result, error) {
 	hash := strings.ToLower(infoHash)
 	if hash == "" {
@@ -22,6 +31,9 @@ func (r *realdebrid) libraryFetch(ctx context.Context, infoHash string) (*Result
 			t, err := r.c.torrent(ctx, ts[i].ID)
 			if err != nil {
 				return nil, err
+			}
+			if !rdComplete(t) {
+				continue
 			}
 			files := r.linksFrom(ctx, t)
 			if len(files) == 0 {

@@ -24,6 +24,7 @@ type User struct {
 	SystemIndexerEnabled bool      `json:"system_indexer_enabled"`
 	TOTPEnabled          bool      `json:"totp_enabled"`
 	UsenetStreaming      bool      `json:"usenet_streaming"`
+	ArrOnDemand          bool      `json:"arr_on_demand"`
 }
 
 func (u *User) IsPaused() bool {

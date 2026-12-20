@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/torrin-app/torrin/api/internal/web"
+	"github.com/torrin-app/torrin/shared/auth"
 )
 
 const partnerCommissionPct = 30
@@ -92,5 +93,8 @@ func (s *Server) partnerReport(w http.ResponseWriter, r *http.Request) {
 		web.WriteError(w, 500, "could not load referral info")
 		return
 	}
-	web.WriteJSON(w, 200, rep)
+	web.WriteJSON(w, 200, struct {
+		auth.PartnerReport
+		PointsReport auth.PointsReport `json:"points_report"`
+	}{rep, s.Users.PartnerPoints(r.Context(), code)})
 }

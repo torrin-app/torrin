@@ -37,7 +37,7 @@ func (s *Server) testIndexer(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := indexer.NewClientUA(url, req.APIKey, req.SearchUA, req.GrabUA).SearchQuery("test", "2000", 0, 5); err != nil {
+	if err := s.testIndexerConn(url, req.APIKey, req.SearchUA, req.GrabUA); err != nil {
 		web.WriteError(w, 502, "indexer connection failed")
 		return
 	}

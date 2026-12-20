@@ -6,6 +6,7 @@ import (
 	"errors"
 	"html"
 	"net/http"
+	"strings"
 
 	"github.com/torrin-app/torrin/shared/auth"
 	"github.com/torrin-app/torrin/shared/events"
@@ -17,9 +18,21 @@ import (
 
 func (h *Handler) listMagnets(w http.ResponseWriter, r *http.Request, user *auth.User) {
 	userJobs, _ := jobs.ListAll(r.Context(), h.Jobs, user.ID)
+	cairned := map[string]bool{}
+	if h.CairnDirect {
+		if list, err := h.Users.ListUserCairns(r.Context(), user.ID); err == nil {
+			for _, it := range list {
+				cairned[strings.ToLower(it.InfoHash)] = true
+			}
+		}
+	}
 	items := []map[string]any{}
 	for _, j := range userJobs {
-		items = append(items, h.magnetDataLite(j))
+		m := h.magnetDataLite(j)
+		if s, _ := m["status"].(string); s != "downloaded" && cairned[strings.ToLower(j.InfoHash)] {
+			m["status"] = "downloaded"
+		}
+		items = append(items, m)
 	}
 	stJSON(w, 200, map[string]any{"data": map[string]any{"items": items, "total_items": len(items)}})
 }
@@ -221,6 +234,9 @@ func stQueueError(w http.ResponseWriter, err error) {
 }
 
 func (h *Handler) canUsenet(ctx context.Context, user *auth.User) bool {
+	if plans.UsenetBlocked(user.ID) {
+		return false
+	}
 	plan, _ := plans.Get(user.PlanID)
 	if plan.SystemUsenet {
 		return true

@@ -21,7 +21,11 @@ const (
 	cairnWarmTail = 2 << 20 // trailing bytes (MKV cues) to pre-pull on open
 )
 
-func (s *Server) serveCairn(w http.ResponseWriter, r *http.Request, key string) {
+func (s *Server) serveCairn(w http.ResponseWriter, r *http.Request, key, userID string) {
+	if s.cairnOff {
+		httpError(w, 503, "cairn is temporarily unavailable, it will be back soon")
+		return
+	}
 	hash, index, requestedName, ok := cairn.ParseStreamPath(key)
 	if !ok {
 		httpError(w, 404, "not found")

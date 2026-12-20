@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/torrin-app/torrin/shared/manifest"
+	"github.com/torrin-app/torrin/shared/usenet/nzb"
 )
 
 var streamProxyClient = &http.Client{Transport: http.DefaultTransport}
@@ -25,9 +26,14 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, userID string, tree
 		return
 	}
 	var url string
-	if n.cairn {
+	switch {
+	case n.ondemand:
+		// Stub not downloaded yet: stream it live from Usenet (play-while-download).
+		s.jobs.RecordView(r.Context(), n.hash, userID)
+		url = s.store.SignURLNodeUser("", nzb.StorageKey(n.hash), userID, 4*time.Hour) + "&usenet=1"
+	case n.cairn:
 		url = s.store.SignURLNodeUser("", n.key, userID, 4*time.Hour) + manifest.StreamQuery(n.hash, n.enc)
-	} else {
+	default:
 		s.jobs.RecordView(r.Context(), n.hash, userID)
 		url = s.store.SignURLNode(n.node, n.key, 4*time.Hour) + manifest.StreamQuery(n.hash, n.enc)
 	}

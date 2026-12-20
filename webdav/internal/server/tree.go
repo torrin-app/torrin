@@ -27,6 +27,7 @@ type node struct {
 	node     string
 	enc      bool
 	cairn    bool
+	ondemand bool
 	children []*node
 	index    map[string]*node
 }
@@ -61,9 +62,10 @@ func buildTree(list []*jobs.Job, overrides map[string]auth.WebdavOverride) *node
 	})
 	folders := map[string]bool{}
 	for _, j := range list {
-		if j.Status != jobs.StatusComplete || len(j.Files) == 0 {
+		if (j.Status != jobs.StatusComplete && j.Status != jobs.StatusRegistered) || len(j.Files) == 0 {
 			continue
 		}
+		ondemand := j.Status == jobs.StatusRegistered
 		fov := overrides[auth.WebdavKey(j.InfoHash, -1)]
 		folderName := foldername.Of(j)
 		if fov.Alias != "" {
@@ -74,7 +76,7 @@ func buildTree(list []*jobs.Job, overrides map[string]auth.WebdavOverride) *node
 		folder.hash = j.InfoHash
 		folder.idx = -1
 		folder.hidden = fov.Excluded
-		names := map[string]bool{}
+		names := map[string]map[string]bool{}
 		for i, f := range j.Files {
 			ov := overrides[auth.WebdavKey(j.InfoHash, i)]
 			orig := base(f.Name)
@@ -82,19 +84,26 @@ func buildTree(list []*jobs.Job, overrides map[string]auth.WebdavOverride) *node
 			if ov.Alias != "" {
 				display = ov.Alias
 			}
-			folder.add(&node{
-				name:   foldername.Unique(names, display, strconv.Itoa(i)),
-				orig:   orig,
-				alias:  ov.Alias,
-				idx:    i,
-				hidden: ov.Excluded,
-				size:   f.Size,
-				mod:    j.UpdatedAt,
-				key:    manifest.ResolveKey(j.InfoHash, i, f.Key, f.Name),
-				hash:   j.InfoHash,
-				node:   j.Node,
-				enc:    f.Enc,
-				etag:   `"` + j.InfoHash + "-" + strconv.Itoa(i) + "-" + strconv.FormatInt(f.Size, 10) + `"`,
+			parent := descend(folder, f.Dir, j.InfoHash, j.UpdatedAt)
+			set := names[f.Dir]
+			if set == nil {
+				set = map[string]bool{}
+				names[f.Dir] = set
+			}
+			parent.add(&node{
+				name:     foldername.Unique(set, display, strconv.Itoa(i)),
+				orig:     orig,
+				alias:    ov.Alias,
+				idx:      i,
+				hidden:   ov.Excluded,
+				size:     f.Size,
+				mod:      j.UpdatedAt,
+				key:      manifest.ResolveKey(j.InfoHash, i, f.Key, f.Name),
+				hash:     j.InfoHash,
+				node:     j.Node,
+				enc:      f.Enc,
+				ondemand: ondemand,
+				etag:     `"` + j.InfoHash + "-" + strconv.Itoa(i) + "-" + strconv.FormatInt(f.Size, 10) + `"`,
 			})
 		}
 		root.add(folder)
@@ -107,4 +116,25 @@ func base(name string) string {
 		return name[i+1:]
 	}
 	return name
+}
+
+// descend walks (creating as needed) the sub-directory chain under a release
+// folder so a file keeps its original torrent folder structure in the mount.
+func descend(root *node, dir, hash string, mod time.Time) *node {
+	cur := root
+	for _, seg := range strings.Split(dir, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		child := cur.index[seg]
+		if child == nil || !child.dir {
+			child = newDir(seg)
+			child.mod = mod
+			child.hash = hash
+			child.idx = -1
+			cur.add(child)
+		}
+		cur = child
+	}
+	return cur
 }

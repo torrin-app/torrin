@@ -16,6 +16,9 @@ func (f fakeUsenetUsers) GetJobNZB(_ context.Context, infoHash string) ([]byte, 
 	data, ok := f.jobNZB[infoHash]
 	return data, ok
 }
+func (fakeUsenetUsers) EnabledUsenetProviders(context.Context, string) ([]*auth.UsenetProvider, error) {
+	return nil, nil
+}
 func (fakeUsenetUsers) GetUsenetCreds(context.Context, string) (*auth.UsenetCreds, error) {
 	return nil, errors.New("none")
 }

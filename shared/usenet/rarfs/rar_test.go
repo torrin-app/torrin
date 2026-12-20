@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -31,42 +33,47 @@ func mustRead(t *testing.T, name string) []byte {
 	return data
 }
 
-func loadVols(t *testing.T, names ...string) []Volume {
+func loadVols(t *testing.T, names ...string) []NamedVolume {
 	t.Helper()
-	vols := make([]Volume, len(names))
+	vols := make([]NamedVolume, len(names))
 	for i, n := range names {
-		vols[i] = bytesVolume(mustRead(t, n))
+		vols[i] = NamedVolume{Name: filepath.Base(n), Volume: bytesVolume(mustRead(t, n))}
 	}
 	return vols
 }
 
-func findEntry(a *Archive, name string) *Entry {
-	for i := range a.Entries {
-		if a.Entries[i].Name == name {
-			return &a.Entries[i]
+func findEntry(t *testing.T, a *Archive, name string) Entry {
+	t.Helper()
+	for _, e := range a.Entries {
+		if e.Name == name {
+			return e
 		}
 	}
-	return nil
+	t.Fatalf("entry %q not found; got %+v", name, a.Entries)
+	return Entry{}
 }
 
-func readInner(t *testing.T, a *Archive, vols []Volume, name string) *Entry {
+func readAllEntry(t *testing.T, a *Archive, name string) []byte {
 	t.Helper()
-	e := findEntry(a, name)
-	if e == nil {
-		t.Fatalf("inner %q not found; got %+v", name, a.Entries)
+	rc, err := a.Open(name)
+	if err != nil {
+		t.Fatalf("open %q: %v", name, err)
 	}
-	return e
+	defer rc.Close()
+	got, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("read %q: %v", name, err)
+	}
+	return got
 }
 
-func assertPayload(t *testing.T, e *Entry, vols []Volume, want []byte) {
+func assertPayload(t *testing.T, a *Archive, name string, want []byte) {
 	t.Helper()
+	e := findEntry(t, a, name)
 	if e.Size != int64(len(want)) {
 		t.Fatalf("size = %d, want %d", e.Size, len(want))
 	}
-	got := make([]byte, e.Size)
-	if _, err := io.ReadFull(io.NewSectionReader(e.ReaderAt(vols), 0, e.Size), got); err != nil {
-		t.Fatalf("read inner: %v", err)
-	}
+	got := readAllEntry(t, a, name)
 	if !bytes.Equal(got, want) {
 		t.Fatalf("inner bytes differ from payload")
 	}
@@ -74,75 +81,150 @@ func assertPayload(t *testing.T, e *Entry, vols []Volume, want []byte) {
 
 func TestRar5StoreSingle(t *testing.T) {
 	want := mustRead(t, "testdata/video.mkv")
-	vols := loadVols(t, "testdata/store5_single.rar")
-	a, err := Open(vols)
+	a, err := Open(loadVols(t, "testdata/store5_single.rar"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := readInner(t, a, vols, "video.mkv")
-	if !e.Streamable {
+	if !findEntry(t, a, "video.mkv").Streamable {
 		t.Fatal("store method must be streamable")
 	}
-	assertPayload(t, e, vols, want)
+	assertPayload(t, a, "video.mkv", want)
 }
 
 func TestRar5StoreMultiVolume(t *testing.T) {
 	want := mustRead(t, "testdata/video.mkv")
-	vols := loadVols(t, "testdata/store5_multi.part1.rar", "testdata/store5_multi.part2.rar", "testdata/store5_multi.part3.rar")
-	a, err := Open(vols)
+	a, err := Open(loadVols(t, "testdata/store5_multi.part1.rar", "testdata/store5_multi.part2.rar", "testdata/store5_multi.part3.rar"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := readInner(t, a, vols, "video.mkv")
-	if !e.Streamable {
+	if !findEntry(t, a, "video.mkv").Streamable {
 		t.Fatal("store method must be streamable")
 	}
-	assertPayload(t, e, vols, want)
+	assertPayload(t, a, "video.mkv", want)
+}
+
+func TestRar5UnknownSizeMultiVolume(t *testing.T) {
+	want := mustRead(t, "testdata/video.mkv")
+	a, err := Open(loadVols(t, "testdata/store5_stdin.part1.rar", "testdata/store5_stdin.part2.rar", "testdata/store5_stdin.part3.rar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !findEntry(t, a, "CAKES/video.mkv").Streamable {
+		t.Fatal("store method must be streamable")
+	}
+	assertPayload(t, a, "CAKES/video.mkv", want)
 }
 
 func TestRar5CompressedNotStreamable(t *testing.T) {
-	vols := loadVols(t, "testdata/comp5.rar")
-	a, err := Open(vols)
+	a, err := Open(loadVols(t, "testdata/comp5.rar"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := readInner(t, a, vols, "video.mkv")
-	if e.Streamable {
+	if findEntry(t, a, "video.mkv").Streamable {
 		t.Fatal("compressed method must not be flagged streamable")
 	}
 }
 
 func TestRar4StoreSingle(t *testing.T) {
 	want := mustRead(t, "testdata/video.mkv")
-	vols := loadVols(t, "testdata/store4_single.rar")
-	a, err := Open(vols)
+	a, err := Open(loadVols(t, "testdata/store4_single.rar"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := readInner(t, a, vols, "video.mkv")
-	if !e.Streamable {
+	if !findEntry(t, a, "video.mkv").Streamable {
 		t.Fatal("rar4 store method must be streamable")
 	}
-	assertPayload(t, e, vols, want)
+	assertPayload(t, a, "video.mkv", want)
 }
 
-func TestReaderAtRandomAccess(t *testing.T) {
+func TestSeekRandomAccess(t *testing.T) {
 	want := mustRead(t, "testdata/video.mkv")
-	vols := loadVols(t, "testdata/store5_multi.part1.rar", "testdata/store5_multi.part2.rar", "testdata/store5_multi.part3.rar")
+	a, err := Open(loadVols(t, "testdata/store5_multi.part1.rar", "testdata/store5_multi.part2.rar", "testdata/store5_multi.part3.rar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, err := a.Open("video.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	for _, off := range []int64{0, 1, 11999, 12000, 12001, 20000, 29999} {
+		if _, err := rc.Seek(off, io.SeekStart); err != nil {
+			t.Fatalf("seek(%d): %v", off, err)
+		}
+		buf := make([]byte, 64)
+		n, err := io.ReadFull(rc, buf)
+		if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+			t.Fatalf("read at %d: %v", off, err)
+		}
+		if !bytes.Equal(buf[:n], want[off:off+int64(n)]) {
+			t.Fatalf("read at %d mismatch", off)
+		}
+	}
+}
+
+type countingVolume struct {
+	Volume
+	n *int64
+}
+
+func (c countingVolume) ReadAt(p []byte, off int64) (int, error) {
+	n, err := c.Volume.ReadAt(p, off)
+	*c.n += int64(n)
+	return n, err
+}
+
+func TestSeekIsTrueSeekNotReadFromStart(t *testing.T) {
+	var read int64
+	names := []string{"testdata/store5_multi.part1.rar", "testdata/store5_multi.part2.rar", "testdata/store5_multi.part3.rar"}
+	vols := make([]NamedVolume, len(names))
+	for i, n := range names {
+		vols[i] = NamedVolume{Name: filepath.Base(n), Volume: countingVolume{Volume: bytesVolume(mustRead(t, n)), n: &read}}
+	}
 	a, err := Open(vols)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := readInner(t, a, vols, "video.mkv")
-	ra := e.ReaderAt(vols)
-	for _, off := range []int64{0, 1, 11999, 12000, 12001, 20000, 29999} {
-		buf := make([]byte, 64)
-		n, err := ra.ReadAt(buf, off)
-		if err != nil && err != io.EOF {
-			t.Fatalf("ReadAt(%d): %v", off, err)
+	rc, err := a.Open("video.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	read = 0
+	const off = 24000
+	if _, err := rc.Seek(off, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(rc, make([]byte, 64)); err != nil && err != io.ErrUnexpectedEOF {
+		t.Fatal(err)
+	}
+	if read >= off {
+		t.Fatalf("seek to %d read %d volume bytes; looks like read-from-start, not a true seek", off, read)
+	}
+}
+
+func TestRar5MultiVolumeNestedDirSizing(t *testing.T) {
+	a, err := Open(loadVols(t, "testdata/out.part1.rar", "testdata/out.part2.rar", "testdata/out.part3.rar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	for _, e := range a.Entries {
+		if strings.HasSuffix(e.Name, "video.bin") {
+			name = e.Name
+			if e.Size != 120000 {
+				t.Fatalf("size = %d, want 120000", e.Size)
+			}
+			if !e.Streamable {
+				t.Fatal("stored entry must be streamable")
+			}
 		}
-		if !bytes.Equal(buf[:n], want[off:off+int64(n)]) {
-			t.Fatalf("ReadAt(%d) mismatch", off)
-		}
+	}
+	if name == "" {
+		t.Fatalf("video.bin entry not found; got %+v", a.Entries)
+	}
+	got := readAllEntry(t, a, name)
+	if len(got) != 120000 {
+		t.Fatalf("read %d bytes, want 120000", len(got))
 	}
 }

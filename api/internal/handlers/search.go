@@ -11,6 +11,7 @@ import (
 	tnp "github.com/torrin-app/torrent-name-parser"
 	"github.com/torrin-app/torrin/api/internal/middleware"
 	"github.com/torrin-app/torrin/api/internal/web"
+	"github.com/torrin-app/torrin/shared/auth"
 	"github.com/torrin-app/torrin/shared/jobs"
 	"github.com/torrin-app/torrin/shared/magnet"
 	"github.com/torrin-app/torrin/shared/mediainfo"
@@ -66,6 +67,27 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 
+	// Surface community-archived (cairned) content that isn't currently cached,
+	// so any user can restore/play it from a regular search.
+	addCairn := func(c auth.CairnItem) {
+		if c.InfoHash == "" || seen[c.InfoHash] || len(c.Files) == 0 {
+			return
+		}
+		files := make([]searchFile, len(c.Files))
+		for i, f := range c.Files {
+			files[i] = searchFile{FileName: f.Name, Index: i, Size: f.Size}
+		}
+		seen[c.InfoHash] = true
+		out = append(out, searchResult{
+			Name:     c.Name,
+			InfoHash: c.InfoHash,
+			Size:     c.Size,
+			Magnet:   magnet.Build(c.InfoHash, ""),
+			Cairned:  true,
+			Files:    files,
+		})
+	}
+
 	if imdb != "" {
 		cached, err := s.JobsPG.ListByIMDB(r.Context(), imdb)
 		if err != nil {
@@ -74,6 +96,15 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, j := range cached {
 			add(j)
+		}
+		// Cairn is a Standard+ feature, so only surface community archives to plans
+		// that can use them (CairnMaxBytes gets set to 0 for starter/free in #597).
+		if middleware.GetPlan(r).CairnMaxBytes > 0 {
+			if cairns, err := s.Cairns.CairnByIMDB(r.Context(), imdb); err == nil {
+				for _, c := range cairns {
+					addCairn(c)
+				}
+			}
 		}
 	}
 
@@ -118,6 +149,7 @@ type searchResult struct {
 	Size     int64        `json:"size"`
 	Magnet   string       `json:"magnet"`
 	Cached   bool         `json:"cached"`
+	Cairned  bool         `json:"cairned,omitempty"`
 	Files    []searchFile `json:"files"`
 }
 

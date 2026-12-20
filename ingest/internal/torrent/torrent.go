@@ -13,27 +13,31 @@ import (
 	"github.com/torrin-app/torrin/shared/events"
 	"github.com/torrin-app/torrin/shared/jobs"
 	"github.com/torrin-app/torrin/shared/qbit"
+	"github.com/torrin-app/torrin/shared/release"
 	"github.com/torrin-app/torrin/shared/storage"
 	"github.com/torrin-app/torrin/shared/video"
 )
 
 const stalledMsg = "stalled, waiting for peers"
 
+const maxRecoverAttempts = 40
+
 type Runner struct {
-	qb        *qbit.Client
-	repo      jobs.Repository
-	pub       *publish.Publisher
-	bus       *bus.Bus
-	ban       screen.BanFunc
-	store     *storage.Client
-	downloads string
-	seedOnly  bool
-	node      string
-	allNodes  bool
-	category  string
-	interval  time.Duration
-	inflight  sync.Map
-	sem       chan struct{}
+	qb          *qbit.Client
+	repo        jobs.Repository
+	pub         *publish.Publisher
+	bus         *bus.Bus
+	ban         screen.BanFunc
+	store       *storage.Client
+	downloads   string
+	seedOnly    bool
+	node        string
+	allNodes    bool
+	category    string
+	interval    time.Duration
+	inflight    sync.Map
+	orphanSince sync.Map
+	sem         chan struct{}
 }
 
 func NewRunner(qb *qbit.Client, repo jobs.Repository, pub *publish.Publisher, b *bus.Bus, ban screen.BanFunc, store *storage.Client, downloads string, seedOnly bool, node string, allNodes bool) *Runner {
@@ -120,7 +124,13 @@ func (r *Runner) drive(ctx context.Context, job *jobs.Job) {
 	}
 	if err != nil {
 		if time.Since(job.UpdatedAt) > 30*time.Second {
-			slog.Info("torrent missing from engine, re-assigning to recover", "job", job.ID, "hash", hash)
+			job.RecoverAttempts++
+			if job.RecoverAttempts > maxRecoverAttempts {
+				r.fail(ctx, job, "download could not be recovered after repeated attempts")
+				return
+			}
+			r.repo.Update(ctx, job)
+			slog.Info("torrent missing from engine, re-assigning to recover", "job", job.ID, "hash", hash, "attempt", job.RecoverAttempts)
 			r.bus.Publish(events.JobAssigned, events.Assigned{
 				JobID: job.ID, InfoHash: job.InfoHash, Magnet: job.Magnet,
 				Source: string(job.Source), MaxBytes: job.MaxBytes,
@@ -172,10 +182,11 @@ func (r *Runner) onMetadata(ctx context.Context, job *jobs.Job, hash string, t *
 	}
 	if files, err := r.qb.GetFiles(hash); err == nil && len(files) > 0 {
 		job.Files = make([]jobs.File, len(files))
+		keep := episodeVideoKeep(files, job)
 		var skip []int
 		for i, f := range files {
 			job.Files[i] = jobs.File{Index: f.Index, Name: f.Name, Size: f.Size}
-			if !video.IsVideo(f.Name) {
+			if !keep[f.Index] {
 				skip = append(skip, f.Index)
 			}
 		}
@@ -188,6 +199,34 @@ func (r *Runner) onMetadata(ctx context.Context, job *jobs.Job, hash string, t *
 	r.repo.Update(ctx, job)
 	slog.Info("torrent metadata ok, downloading", "job", job.ID, "name", t.Name, "size_gb", t.Size/1e9)
 	return true
+}
+
+// episodeVideoKeep picks which files qbit should download: video files only, and
+// when the job targets one episode of a season pack, just the matching episode
+// (falling back to all videos when none match).
+func episodeVideoKeep(files []qbit.TorrentFile, job *jobs.Job) map[int]bool {
+	var vids []qbit.TorrentFile
+	for _, f := range files {
+		if video.IsVideo(f.Name) {
+			vids = append(vids, f)
+		}
+	}
+	if job.Episode > 0 {
+		var matched []qbit.TorrentFile
+		for _, f := range vids {
+			if release.MatchesEpisode(f.Name, job.Season, job.Episode) {
+				matched = append(matched, f)
+			}
+		}
+		if len(matched) > 0 {
+			vids = matched
+		}
+	}
+	keep := make(map[int]bool, len(vids))
+	for _, f := range vids {
+		keep[f.Index] = true
+	}
+	return keep
 }
 
 func (r *Runner) recoverStall(ctx context.Context, job *jobs.Job, hash string, t *qbit.Torrent) bool {

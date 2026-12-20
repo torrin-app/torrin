@@ -108,6 +108,36 @@ func TestUnrarArgs(t *testing.T) {
 	}
 }
 
+func TestLargestFallback(t *testing.T) {
+	dir := t.TempDir()
+	sized(t, dir, "0c4b7850335ae32d32d8", 120<<20) // obfuscated, no ext, the video
+	sized(t, dir, "readme.nfo", 2<<20)             // junk
+	sized(t, dir, "small.dat", 10<<20)             // under 50MB threshold
+	got := largestFallback(dir)
+	if len(got) != 1 || got[0].Name != "0c4b7850335ae32d32d8" {
+		t.Fatalf("got %+v, want the obfuscated big file", got)
+	}
+	// all junk/small -> no fallback, NoVideo stands
+	empty := t.TempDir()
+	sized(t, empty, "a.par2", 100<<20)
+	sized(t, empty, "tiny.bin", 1<<20)
+	if got := largestFallback(empty); got != nil {
+		t.Fatalf("want nil for junk-only dir, got %+v", got)
+	}
+}
+
+func sized(t *testing.T, dir, name string, size int64) {
+	t.Helper()
+	f, err := os.Create(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+}
+
 func TestCollectVideos(t *testing.T) {
 	dir := t.TempDir()
 	touch(t, dir, "movie.mkv")
