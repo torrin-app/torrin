@@ -84,6 +84,7 @@ type Job struct {
 	Seed            bool      `json:"seed,omitempty"`
 	BudgetGated     bool      `json:"-"`
 	InputKey        string    `json:"-"`
+	Password        string    `json:"-"`
 	Error           string    `json:"error,omitempty"`
 	FailCode        string    `json:"fail_code,omitempty"`
 	Files           []File    `json:"files,omitempty"`

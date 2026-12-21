@@ -127,7 +127,7 @@ func TestSubmitMagnet_NewJob(t *testing.T) {
 	r = r.WithContext(context.WithValue(r.Context(), middleware.UserContextKey, &auth.User{ID: "u1", PlanID: "pro", ExpiresAt: time.Now().Add(time.Hour)}))
 	w := httptest.NewRecorder()
 
-	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true)
+	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true, "")
 
 	if w.Code != 202 {
 		t.Fatalf("status = %d, want 202", w.Code)
@@ -151,7 +151,7 @@ func TestSubmitMagnet_BudgetGateQueues(t *testing.T) {
 	r = r.WithContext(context.WithValue(r.Context(), middleware.UserContextKey, &auth.User{ID: "u1", PlanID: "pro", ExpiresAt: time.Now().Add(time.Hour)}))
 	w := httptest.NewRecorder()
 
-	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true)
+	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true, "")
 
 	if repo.created[0].Status != jobs.StatusQueued {
 		t.Errorf("status = %s, want queued", repo.created[0].Status)
@@ -168,7 +168,7 @@ func TestSubmitMagnet_SlotLimitQueues(t *testing.T) {
 	r = r.WithContext(context.WithValue(r.Context(), middleware.UserContextKey, &auth.User{ID: "u1", PlanID: "pro", ExpiresAt: time.Now().Add(time.Hour)}))
 	w := httptest.NewRecorder()
 
-	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true)
+	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true, "")
 
 	if w.Code != 202 || len(repo.created) != 1 || repo.created[0].Status != jobs.StatusQueued {
 		t.Fatalf("code=%d created=%+v, want one queued job", w.Code, repo.created)
@@ -185,7 +185,7 @@ func TestSubmitMagnet_QueueFullRejects(t *testing.T) {
 	r = r.WithContext(context.WithValue(r.Context(), middleware.UserContextKey, &auth.User{ID: "u1", PlanID: "pro", ExpiresAt: time.Now().Add(time.Hour)}))
 	w := httptest.NewRecorder()
 
-	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true)
+	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true, "")
 
 	if w.Code != 429 || len(repo.created) != 0 || len(pub.published) != 0 {
 		t.Fatalf("code=%d created=%d assigned=%d, want queue-full rejection", w.Code, len(repo.created), len(pub.published))
@@ -200,7 +200,7 @@ func TestSubmitMagnet_HosterNoBudgetGate(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	// budgetGate=false → even with Budget 0, it must NOT queue.
-	s.submitMagnet(w, r, testHash, "https://host/f", "", jobs.SourceHoster, false)
+	s.submitMagnet(w, r, testHash, "https://host/f", "", jobs.SourceHoster, false, "")
 
 	j := repo.created[0]
 	if j.Source != jobs.SourceHoster || j.Status != jobs.StatusPending {
@@ -220,7 +220,7 @@ func TestSubmitMagnet_Cached(t *testing.T) {
 	r = r.WithContext(context.WithValue(r.Context(), middleware.UserContextKey, &auth.User{ID: "u1", PlanID: "pro", ExpiresAt: time.Now().Add(time.Hour)}))
 	w := httptest.NewRecorder()
 
-	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true)
+	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true, "")
 
 	if w.Code != 200 {
 		t.Fatalf("cached status = %d, want 200", w.Code)
@@ -267,7 +267,7 @@ func TestSubmitMagnet_DedupSameUser(t *testing.T) {
 	r = r.WithContext(context.WithValue(r.Context(), middleware.UserContextKey, &auth.User{ID: "u1", PlanID: "pro", ExpiresAt: time.Now().Add(time.Hour)}))
 	w := httptest.NewRecorder()
 
-	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true)
+	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true, "")
 
 	if w.Code != 200 {
 		t.Fatalf("dedup status = %d, want 200", w.Code)
@@ -288,7 +288,7 @@ func TestSubmitMagnet_LinksCrossUserCachedJob(t *testing.T) {
 	r = r.WithContext(context.WithValue(r.Context(), middleware.UserContextKey, &auth.User{ID: "u1", PlanID: "pro", ExpiresAt: time.Now().Add(time.Hour)}))
 	w := httptest.NewRecorder()
 
-	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true)
+	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true, "")
 
 	if w.Code != 200 {
 		t.Fatalf("cross-user cache status = %d, want 200", w.Code)

@@ -12,6 +12,7 @@ import (
 	"github.com/torrin-app/torrin/ingest/internal/publish"
 	"github.com/torrin-app/torrin/ingest/internal/screen"
 	"github.com/torrin-app/torrin/shared/events"
+	"github.com/torrin-app/torrin/shared/failure"
 	"github.com/torrin-app/torrin/shared/jobs"
 	"github.com/torrin-app/torrin/shared/qbit"
 	"github.com/torrin-app/torrin/shared/video"
@@ -114,6 +115,13 @@ func (r *Runner) failDelete(ctx context.Context, job *jobs.Job, hash string, t *
 	r.pub.MeterBytes(ctx, job.UserID, job.Seed, t.Downloaded)
 	r.fail(ctx, job, reason)
 	r.deleteAndVerify(hash, t)
+}
+
+// failDeadMagnet fails a torrent whose swarm is dead (no peers / no metadata) and
+// tags it with the dead_magnet code so grab-admission can skip re-grabbing it.
+func (r *Runner) failDeadMagnet(ctx context.Context, job *jobs.Job, hash string, t *qbit.Torrent, reason string) {
+	job.FailCode = failure.DeadMagnet.Code
+	r.failDelete(ctx, job, hash, t, reason)
 }
 
 func (r *Runner) MeterAbort(ctx context.Context, hash, userID string) {

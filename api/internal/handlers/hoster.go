@@ -15,11 +15,9 @@ import (
 )
 
 func (s *Server) submitHoster(w http.ResponseWriter, r *http.Request) {
-	user := middleware.GetUser(r)
-	plan := middleware.GetPlan(r)
-
 	var req struct {
-		URL string `json:"url"`
+		URL      string `json:"url"`
+		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.URL == "" {
 		web.WriteError(w, 400, "url required")
@@ -29,7 +27,13 @@ func (s *Server) submitHoster(w http.ResponseWriter, r *http.Request) {
 		web.WriteError(w, 400, "invalid url")
 		return
 	}
-	if s.blockedBySafety(w, r, user.ID, req.URL) {
+	s.submitHosterURL(w, r, req.URL, req.Password)
+}
+
+func (s *Server) submitHosterURL(w http.ResponseWriter, r *http.Request, url, password string) {
+	user := middleware.GetUser(r)
+	plan := middleware.GetPlan(r)
+	if s.blockedBySafety(w, r, user.ID, url) {
 		return
 	}
 	if plan.ID == "free" || plan.ID == "starter" {
@@ -39,8 +43,7 @@ func (s *Server) submitHoster(w http.ResponseWriter, r *http.Request) {
 	if s.hosterLimitReached(w, r, user.ID) {
 		return
 	}
-
-	s.submitMagnet(w, r, hosterInfoHash(req.URL), req.URL, "", jobs.SourceHoster, false)
+	s.submitMagnet(w, r, hosterInfoHash(url), url, "", jobs.SourceHoster, false, password)
 }
 
 // hosterLimitReached enforces the per-user and fleet hoster caps. hdencode and

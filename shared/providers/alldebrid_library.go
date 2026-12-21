@@ -11,7 +11,7 @@ func (a *alldebrid) linksFrom(ctx context.Context, files []adFile) []Link {
 		if !isVideoFile(f.Name) {
 			continue
 		}
-		u, err := a.unlock(ctx, f.Link)
+		u, err := a.unlock(ctx, f.Link, "")
 		if err != nil || u.Link == "" {
 			continue
 		}

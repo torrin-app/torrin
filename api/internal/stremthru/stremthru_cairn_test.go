@@ -17,9 +17,10 @@ import (
 )
 
 type fakeCairnRepository struct {
-	hash string
-	name string
-	nzb  []byte
+	hash   string
+	name   string
+	nzb    []byte
+	health string
 }
 
 type fakeCachedLookup map[string]*jobs.Job
@@ -40,6 +41,10 @@ func (f fakeCairnRepository) GetCairnArchive(_ context.Context, hash string) (st
 
 func (f fakeCairnRepository) GetCairnNZB(_ context.Context, hash string) ([]byte, bool) {
 	return f.nzb, hash == f.hash && len(f.nzb) > 0
+}
+
+func (f fakeCairnRepository) GetHealth(_ context.Context, hash string) (string, bool) {
+	return f.health, f.health != ""
 }
 
 func directCairnHandler(t *testing.T, hash string) *Handler {

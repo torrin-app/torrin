@@ -32,8 +32,8 @@ func newRDClient(apiKey string) *rdClient {
 // RDUnlock unrestricts a hoster link via RealDebrid and returns the direct
 // download. RD serves hosts AllDebrid can't from a server (e.g. 1fichier) and
 // its links download direct from our IP over IPv4.
-func RDUnlock(ctx context.Context, rdKey, link string) (name, dl string, size int64, err error) {
-	u, err := newRDClient(rdKey).unrestrict(ctx, link)
+func RDUnlock(ctx context.Context, rdKey, link, password string) (name, dl string, size int64, err error) {
+	u, err := newRDClient(rdKey).unrestrict(ctx, link, password)
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -91,9 +91,13 @@ func (c *rdClient) selectFiles(ctx context.Context, id, files string) error {
 	return c.post(ctx, "/torrents/selectFiles/"+id, url.Values{"files": {files}}, nil)
 }
 
-func (c *rdClient) unrestrict(ctx context.Context, link string) (*rdUnrestrict, error) {
+func (c *rdClient) unrestrict(ctx context.Context, link, password string) (*rdUnrestrict, error) {
+	form := url.Values{"link": {link}}
+	if password != "" {
+		form.Set("password", password)
+	}
 	var u rdUnrestrict
-	if err := c.post(ctx, "/unrestrict/link", url.Values{"link": {link}}, &u); err != nil {
+	if err := c.post(ctx, "/unrestrict/link", form, &u); err != nil {
 		return nil, err
 	}
 	return &u, nil

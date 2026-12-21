@@ -20,16 +20,18 @@ type Store interface {
 }
 
 type Archiver struct {
-	store    Store
-	nzbStore Store
-	users    *auth.Store
-	poster   *post.Poster
-	mu       sync.Mutex
-	active   map[string]bool
+	store      Store
+	nzbStore   Store
+	users      *auth.Store
+	poster     *post.Poster
+	par2Shards int
+	par2Tmp    string
+	mu         sync.Mutex
+	active     map[string]bool
 }
 
-func NewArchiver(store, nzbStore Store, users *auth.Store, poster *post.Poster) *Archiver {
-	return &Archiver{store: store, nzbStore: nzbStore, users: users, poster: poster, active: map[string]bool{}}
+func NewArchiver(store, nzbStore Store, users *auth.Store, poster *post.Poster, par2Shards int, par2Tmp string) *Archiver {
+	return &Archiver{store: store, nzbStore: nzbStore, users: users, poster: poster, par2Shards: par2Shards, par2Tmp: par2Tmp, active: map[string]bool{}}
 }
 
 func (a *Archiver) nzbTarget(nzbBytes []byte) (Store, []byte) {
@@ -85,6 +87,17 @@ func (a *Archiver) Archive(ctx context.Context, hash string) {
 		layout = append(layout, auth.CairnFile{Name: f.FileName, Size: f.FileSize})
 		total += f.FileSize
 	}
+	if a.par2Shards > 0 && len(man.Files) == 1 {
+		key := manifest.ResolveKey(hash, 0, man.Files[0].DirectURL, man.Files[0].FileName)
+		if p2, cleanup, err := a.par2Set(ctx, key, man.Files[0].FileName, a.poster.PartSize()); err != nil {
+			slog.Warn("cairn: par2 generate", "hash", hash, "err", err)
+		} else {
+			defer cleanup()
+			files = append(files, p2...)
+			slog.Info("cairn: par2 recovery set", "hash", hash, "files", len(p2))
+		}
+	}
+
 	slog.Info("cairn: streaming", "hash", hash, "files", len(files), "bytes", total)
 	nzbBytes, err := a.poster.Post(ctx, files)
 	if err != nil {

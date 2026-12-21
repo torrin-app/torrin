@@ -51,16 +51,16 @@ func NewRunner(adKeyFor ADKeyFor, repo jobs.Repository, pub *publish.Publisher, 
 // most hosts direct from our IP), then our own 1fichier / Rapidgator accounts for
 // their links (handles files RD refuses, e.g. DMCA 451), then AllDebrid last
 // (blocks servers, so slow/proxied).
-func (r *Runner) unlock(ctx context.Context, adKey, link string) (string, string, int64, *http.Client, error) {
+func (r *Runner) unlock(ctx context.Context, adKey, link, password string) (string, string, int64, *http.Client, error) {
 	if r.rdKey != "" && !providers.RDHostCapped(ctx, r.rdKey, link) {
-		if n, d, s, e := providers.RDUnlock(ctx, r.rdKey, link); e == nil {
+		if n, d, s, e := providers.RDUnlock(ctx, r.rdKey, link, password); e == nil {
 			return n, d, s, r.http, nil
 		} else {
 			slog.Info("hoster: realdebrid failed, trying next", "err", e)
 		}
 	}
 	if r.of != nil && onefichier.IsURL(link) {
-		if n, d, s, e := r.of.DirectLink(ctx, link); e == nil {
+		if n, d, s, e := r.of.DirectLink(ctx, link, password); e == nil {
 			return n, d, s, r.http, nil
 		} else {
 			slog.Info("hoster: 1fichier direct failed, trying next", "err", e)
@@ -73,7 +73,7 @@ func (r *Runner) unlock(ctx context.Context, adKey, link string) (string, string
 			slog.Info("hoster: rapidgator direct failed, trying alldebrid", "err", e)
 		}
 	}
-	n, d, s, e := providers.HosterUnlock(ctx, adKey, link)
+	n, d, s, e := providers.HosterUnlock(ctx, adKey, link, password)
 	return n, d, s, r.adHTTP, e
 }
 
@@ -95,7 +95,7 @@ func (r *Runner) process(ctx context.Context, job *jobs.Job) error {
 	if adKey == "" {
 		return fmt.Errorf("no AllDebrid key configured")
 	}
-	name, link, size, dlClient, err := r.unlock(ctx, adKey, job.Magnet)
+	name, link, size, dlClient, err := r.unlock(ctx, adKey, job.Magnet, job.Password)
 	if err != nil {
 		return fmt.Errorf("unlock: %w", err)
 	}
