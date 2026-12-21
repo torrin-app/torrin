@@ -21,7 +21,7 @@ func TestDirectLink(t *testing.T) {
 	apiBase = srv.URL
 	defer func() { apiBase = old }()
 
-	name, dl, size, err := New("key").DirectLink(context.Background(), "https://1fichier.com/?abc")
+	name, dl, size, err := New("key").DirectLink(context.Background(), "https://1fichier.com/?abc", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestDirectLinkNotAvailable(t *testing.T) {
 	apiBase = srv.URL
 	defer func() { apiBase = old }()
 
-	if _, _, _, err := New("key").DirectLink(context.Background(), "https://1fichier.com/?abc"); err != ErrNotAvailable {
+	if _, _, _, err := New("key").DirectLink(context.Background(), "https://1fichier.com/?abc", ""); err != ErrNotAvailable {
 		t.Fatalf("want ErrNotAvailable, got %v", err)
 	}
 }

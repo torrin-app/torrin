@@ -52,7 +52,7 @@ func main() {
 		fatal("poster", err)
 	}
 	cairnStore := service.CairnStore()
-	arch := cairn.NewArchiver(store, cairnStore, users, poster)
+	arch := cairn.NewArchiver(store, cairnStore, users, poster, int(env.Int("CAIRN_PAR2_SHARDS", 0)), env.Get("CAIRN_PAR2_TMP", ""))
 	nodeID := env.Get("NODE_ID", "")
 
 	if _, err := bus.Subscribe(b, events.CairnRequested, func(req events.CairnRequest) {

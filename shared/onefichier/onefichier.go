@@ -30,25 +30,25 @@ func IsURL(link string) bool {
 	return strings.Contains(strings.ToLower(link), "1fichier.com")
 }
 
-func (c *Client) DirectLink(ctx context.Context, fileURL string) (string, string, int64, error) {
-	name, size, err := c.info(ctx, fileURL)
+func (c *Client) DirectLink(ctx context.Context, fileURL, password string) (string, string, int64, error) {
+	name, size, err := c.info(ctx, fileURL, password)
 	if err != nil {
 		return "", "", 0, err
 	}
-	dl, err := c.token(ctx, fileURL)
+	dl, err := c.token(ctx, fileURL, password)
 	if err != nil {
 		return "", "", 0, err
 	}
 	return name, dl, size, nil
 }
 
-func (c *Client) info(ctx context.Context, fileURL string) (string, int64, error) {
+func (c *Client) info(ctx context.Context, fileURL, password string) (string, int64, error) {
 	var r struct {
 		Status   string `json:"status"`
 		Filename string `json:"filename"`
 		Size     int64  `json:"size"`
 	}
-	if err := c.post(ctx, "/file/info.cgi", fileURL, &r); err != nil {
+	if err := c.post(ctx, "/file/info.cgi", fileURL, password, &r); err != nil {
 		return "", 0, err
 	}
 	if r.Status == "KO" || r.Filename == "" {
@@ -57,13 +57,13 @@ func (c *Client) info(ctx context.Context, fileURL string) (string, int64, error
 	return r.Filename, r.Size, nil
 }
 
-func (c *Client) token(ctx context.Context, fileURL string) (string, error) {
+func (c *Client) token(ctx context.Context, fileURL, password string) (string, error) {
 	var r struct {
 		Status  string `json:"status"`
 		Message string `json:"message"`
 		URL     string `json:"url"`
 	}
-	if err := c.post(ctx, "/download/get_token.cgi", fileURL, &r); err != nil {
+	if err := c.post(ctx, "/download/get_token.cgi", fileURL, password, &r); err != nil {
 		return "", err
 	}
 	if r.Status != "OK" || r.URL == "" {
@@ -75,8 +75,12 @@ func (c *Client) token(ctx context.Context, fileURL string) (string, error) {
 	return r.URL, nil
 }
 
-func (c *Client) post(ctx context.Context, endpoint, fileURL string, out any) error {
-	body, _ := json.Marshal(map[string]string{"url": fileURL})
+func (c *Client) post(ctx context.Context, endpoint, fileURL, password string, out any) error {
+	payload := map[string]string{"url": fileURL}
+	if password != "" {
+		payload["pass"] = password
+	}
+	body, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiBase+endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err

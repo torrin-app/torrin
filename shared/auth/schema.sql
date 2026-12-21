@@ -416,3 +416,9 @@ CREATE TABLE IF NOT EXISTS webauthn_credentials (
     last_used_at  TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_webauthn_creds_user ON webauthn_credentials(user_id);
+
+CREATE TABLE IF NOT EXISTS usenet_health (
+    info_hash  TEXT PRIMARY KEY,
+    verdict    TEXT NOT NULL DEFAULT '',
+    checked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

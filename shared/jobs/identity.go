@@ -34,15 +34,15 @@ func insertJob(ctx context.Context, db jobExecer, j *Job) (bool, error) {
 	ct, err := db.Exec(ctx, `
 		INSERT INTO jobs (id, user_id, info_hash, name, magnet, source, status, error,
 			files, selected_idxs, imdb_id, title_norm, season, episode, file_size, max_bytes, priority,
-			node, created_at, updated_at, seed, budget_gated, input_key)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+			node, created_at, updated_at, seed, budget_gated, input_key, link_password)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
 		ON CONFLICT (user_id, (lower(info_hash)))
 		WHERE user_id NOT IN ('', 'system', 'prewarm') AND info_hash<>'' AND seed=false
 			AND status NOT IN ('failed', 'evicted')
 		DO NOTHING`,
 		j.ID, j.UserID, j.InfoHash, j.Name, j.Magnet, string(j.Source), string(j.Status),
 		j.Error, files, idxs, j.IMDBID, titleNormFromName(j.Name), j.Season, j.Episode, j.FileSize, j.MaxBytes, j.Priority,
-		j.Node, j.CreatedAt, j.UpdatedAt, j.Seed, j.BudgetGated, j.InputKey)
+		j.Node, j.CreatedAt, j.UpdatedAt, j.Seed, j.BudgetGated, j.InputKey, j.Password)
 	return ct.RowsAffected() == 1, err
 }
 

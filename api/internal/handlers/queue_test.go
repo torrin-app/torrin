@@ -100,7 +100,7 @@ func TestActiveCrossAccountDownloadQueuesWithoutDispatch(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/jobs", nil)
 	r = r.WithContext(context.WithValue(r.Context(), middleware.UserContextKey, &auth.User{ID: "u1", PlanID: "pro"}))
 	w := httptest.NewRecorder()
-	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true)
+	s.submitMagnet(w, r, testHash, "magnet:x", "", jobs.SourceTorrent, true, "")
 	if w.Code != http.StatusAccepted || len(repo.created) != 1 || repo.created[0].Status != jobs.StatusQueued {
 		t.Fatalf("active sibling should queue: status=%d jobs=%+v", w.Code, repo.created)
 	}

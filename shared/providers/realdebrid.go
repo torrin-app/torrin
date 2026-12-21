@@ -105,14 +105,14 @@ func (r *realdebrid) linksFrom(ctx context.Context, t *rdTorrent) []Link {
 	var files []Link
 	for _, link := range t.Links {
 		restricted := link
-		u, err := r.c.unrestrict(ctx, restricted)
+		u, err := r.c.unrestrict(ctx, restricted, "")
 		if err != nil || !isVideoFile(u.Filename) {
 			continue
 		}
 		files = append(files, Link{
 			Name: u.Filename, Size: u.FileSize, URL: u.Download,
 			Renew: func(c context.Context) (string, error) {
-				nu, err := r.c.unrestrict(c, restricted)
+				nu, err := r.c.unrestrict(c, restricted, "")
 				if err != nil {
 					return "", err
 				}

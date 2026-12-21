@@ -248,16 +248,20 @@ const (
 	delayedMaxPolls     = 24
 )
 
-func HosterUnlock(ctx context.Context, adKey, link string) (name, dl string, size int64, err error) {
-	u, err := newAlldebrid(adKey).unlock(ctx, link)
+func HosterUnlock(ctx context.Context, adKey, link, password string) (name, dl string, size int64, err error) {
+	u, err := newAlldebrid(adKey).unlock(ctx, link, password)
 	if err != nil {
 		return "", "", 0, hosterFailure(err)
 	}
 	return u.Filename, u.Link, u.FileSize, nil
 }
 
-func (a *alldebrid) unlock(ctx context.Context, link string) (*adUnlock, error) {
-	body, err := a.do(ctx, "/v4/link/unlock", url.Values{"link": {link}})
+func (a *alldebrid) unlock(ctx context.Context, link, password string) (*adUnlock, error) {
+	form := url.Values{"link": {link}}
+	if password != "" {
+		form.Set("password", password)
+	}
+	body, err := a.do(ctx, "/v4/link/unlock", form)
 	if err != nil {
 		return nil, err
 	}

@@ -97,6 +97,9 @@ func (h *Handler) cairnJobFiles(ctx context.Context, infoHash string) (playableJ
 	if !archived {
 		return playableJobFiles{}, false
 	}
+	if v, ok := h.Cairns.GetHealth(ctx, infoHash); ok && v == "unstreamable" {
+		return playableJobFiles{}, false
+	}
 	data, err := h.CairnStore.GetBytes(ctx, nzb.StorageKey(infoHash))
 	if err != nil {
 		if fallback, ok := h.Cairns.GetCairnNZB(ctx, infoHash); ok {

@@ -263,6 +263,8 @@ func main() {
 
 	go sweepScratch(ctx, repo, scratch, myNode, allNodes)
 
+	go runCensus(ctx, users, usenetProviders())
+
 	slog.Info("ingest worker started")
 	service.RunHealth("ingest", "8083")
 }

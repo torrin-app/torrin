@@ -78,6 +78,8 @@ func New(cfg Config) (*Poster, error) {
 	return &Poster{cfg: cfg, pool: poolAdapter{pool}, partSize: partSize}, nil
 }
 
+func (p *Poster) PartSize() int { return p.partSize }
+
 func (p *Poster) Post(ctx context.Context, files []FileInput) ([]byte, error) {
 	from := p.cfg.From
 	if from == "" {

@@ -221,14 +221,14 @@ func deadLinksErr() error {
 // account (rapidgator fallback) -> AllDebrid last resort.
 func (r *Runner) unlock(ctx context.Context, adKey, srcLink string) (string, string, int64, *http.Client, error) {
 	if r.rdKey != "" && !providers.RDHostCapped(ctx, r.rdKey, srcLink) {
-		if n, d, s, e := providers.RDUnlock(ctx, r.rdKey, srcLink); e == nil {
+		if n, d, s, e := providers.RDUnlock(ctx, r.rdKey, srcLink, ""); e == nil {
 			return n, d, s, r.http, nil
 		} else {
 			slog.Info("release: realdebrid failed, trying next", "link", srcLink, "err", e)
 		}
 	}
 	if r.of != nil && onefichier.IsURL(srcLink) {
-		if n, d, s, e := r.of.DirectLink(ctx, srcLink); e == nil {
+		if n, d, s, e := r.of.DirectLink(ctx, srcLink, ""); e == nil {
 			return n, d, s, r.http, nil
 		} else {
 			slog.Info("release: 1fichier direct failed, trying next", "link", srcLink, "err", e)
@@ -241,7 +241,7 @@ func (r *Runner) unlock(ctx context.Context, adKey, srcLink string) (string, str
 			slog.Info("release: rapidgator direct failed, trying alldebrid", "link", srcLink, "err", e)
 		}
 	}
-	n, d, s, e := providers.HosterUnlock(ctx, adKey, srcLink)
+	n, d, s, e := providers.HosterUnlock(ctx, adKey, srcLink, "")
 	return n, d, s, r.adHTTP, e
 }
 

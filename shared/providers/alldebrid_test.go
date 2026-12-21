@@ -26,7 +26,7 @@ func TestHosterUnlock(t *testing.T) {
 	adBase = srv.URL
 	defer func() { adBase = old }()
 
-	name, dl, size, err := HosterUnlock(context.Background(), "key", "https://host/file")
+	name, dl, size, err := HosterUnlock(context.Background(), "key", "https://host/file", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestHosterUnlockError(t *testing.T) {
 	adBase = srv.URL
 	defer func() { adBase = old }()
 
-	_, _, _, err := HosterUnlock(context.Background(), "key", "https://host/file")
+	_, _, _, err := HosterUnlock(context.Background(), "key", "https://host/file", "")
 	if err == nil {
 		t.Fatal("expected error from failed unlock")
 	}

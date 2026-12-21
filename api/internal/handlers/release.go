@@ -45,5 +45,5 @@ func (s *Server) releaseGrab(w http.ResponseWriter, r *http.Request, source jobs
 	if s.hosterLimitReached(w, r, user.ID) {
 		return
 	}
-	s.submitMagnet(w, r, hosterInfoHash(req.PostURL), req.PostURL, req.Title, source, false)
+	s.submitMagnet(w, r, hosterInfoHash(req.PostURL), req.PostURL, req.Title, source, false, "")
 }

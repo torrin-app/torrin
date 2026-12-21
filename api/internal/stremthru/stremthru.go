@@ -36,6 +36,7 @@ type store interface {
 type cairnRepository interface {
 	GetCairnArchive(ctx context.Context, infoHash string) (nzbKey, name string, ok bool)
 	GetCairnNZB(ctx context.Context, infoHash string) ([]byte, bool)
+	GetHealth(ctx context.Context, infoHash string) (string, bool)
 }
 
 type cairnStore interface {
