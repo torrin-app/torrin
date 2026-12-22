@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.23.0](https://github.com/torrin-app/torrin/compare/v1.22.0...v1.23.0) (2026-12-22)
+
+
+### Features
+
+* direct streaming, cairn sharing, usenet + hoster improvements ([#157](https://github.com/torrin-app/torrin/issues/157)) ([d37f2c2](https://github.com/torrin-app/torrin/commit/d37f2c2dc92fe68f4653ec9a23b9bd0b51edfe65))
+* password-protected hoster links, cairn par2 recovery, self-healing census ([#160](https://github.com/torrin-app/torrin/issues/160)) ([0f6862b](https://github.com/torrin-app/torrin/commit/0f6862b35713c7d902f182a2b66831c2b6c69cb6))
+
+
+### Bug Fixes
+
+* **byos:** allowlist storage backends in parseRcloneConfig() ([#161](https://github.com/torrin-app/torrin/issues/161)) ([7a68553](https://github.com/torrin-app/torrin/commit/7a685536f7fac0779332d299f7c7008672b3d24d))
+* **byos:** reconnect to the rclone rc daemon so exports self-heal ([#155](https://github.com/torrin-app/torrin/issues/155)) ([06a40e4](https://github.com/torrin-app/torrin/commit/06a40e415b0d71aba2dd0d21aca5340c4da11d48))
+* **debrid:** parse AllDebrid status-filtered magnets (object-keyed shape) ([#159](https://github.com/torrin-app/torrin/issues/159)) ([997a7df](https://github.com/torrin-app/torrin/commit/997a7dfd45772f07bcce851f8dc59b5c48e3b1a3))
+* **debrid:** route AllDebrid cache downloads through the configurable proxy ([#158](https://github.com/torrin-app/torrin/issues/158)) ([b172a2a](https://github.com/torrin-app/torrin/commit/b172a2a1fed3c03b538fe0857ae038602fb22ed7))
+
 ## [1.22.0](https://github.com/torrin-app/torrin/compare/v1.21.0...v1.22.0) (2026-11-07)
 
 
