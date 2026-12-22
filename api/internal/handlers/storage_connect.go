@@ -29,6 +29,11 @@ var rcloneBackends = map[string]bool{
 	"mega": true, "pikpak": true, "gofile": true,
 }
 
+var allowedConfigBackends = map[string]bool{
+	"s3": true, "drive": true, "dropbox": true, "onedrive": true,
+	"pcloud": true, "mega": true, "pikpak": true, "gofile": true,
+}
+
 func rcloneParams(backend, user, pass, token string) (map[string]string, error) {
 	switch backend {
 	case "mega", "pikpak":
@@ -69,6 +74,10 @@ func parseRcloneConfig(block string) (backend string, params map[string]string, 
 	}
 	if backend == "" {
 		return "", nil, fmt.Errorf("config must include a 'type =' line (paste a full rclone remote block)")
+	}
+	backend = strings.ToLower(backend)
+	if !allowedConfigBackends[backend] {
+		return "", nil, fmt.Errorf("unsupported storage backend %q", backend)
 	}
 	return backend, params, nil
 }

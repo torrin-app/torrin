@@ -34,3 +34,20 @@ func TestStorageAccessMsgFallsBack(t *testing.T) {
 		t.Fatalf("empty-msg rclone error should use fallback, got %q", got)
 	}
 }
+
+func TestParseRcloneConfigAllowlist(t *testing.T) {
+	for _, cfg := range []string{
+		"[pwn]\ntype = local",
+		"[pwn]\ntype = alias\nremote = /data",
+		"[pwn]\ntype = Alias\nremote = u_victim:",
+		"[pwn]\ntype = http\nurl = http://169.254.169.254/",
+	} {
+		if _, _, err := parseRcloneConfig(cfg); err == nil {
+			t.Errorf("expected disallowed backend to fail for %q", cfg)
+		}
+	}
+	backend, params, err := parseRcloneConfig("[d]\ntype = Drive\ntoken = abc")
+	if err != nil || backend != "drive" || params["token"] != "abc" {
+		t.Fatalf("expected drive to be allowed, got backend=%q params=%v err=%v", backend, params, err)
+	}
+}
